@@ -88,6 +88,15 @@ def baby_ages(title, audience, lo, hi):
     return lo, hi
 
 
+def price_range(price):
+    if price == "free":
+        return 0.0, 0.0
+    n = r"(\d+(?:[.,]\d{1,2})?)"
+    found = re.findall(rf"{n}\s*(?:€|euros?\b)|€\s*{n}", price or "", re.I)
+    nums = sorted(float((a or b).replace(",", ".")) for a, b in found)
+    return (nums[0], nums[-1]) if nums else (None, None)
+
+
 def overlap_dates(start, end, frm, to, weekdays=None):
     d, out = max(start, frm), []
     while d <= min(end, to):
@@ -380,6 +389,8 @@ def main():
     ap.add_argument("--strict-age", action="store_true", help="drop events that don't state an age")
     ap.add_argument("--area", action="append", choices=sorted({a.lower() for a, _, _ in SOURCES.values()}), help="limit to an area")
     ap.add_argument("--free", action="store_true", help="free events only")
+    ap.add_argument("--max-price", type=float, metavar="EUR", help="cheapest ticket at or under this many euros")
+    ap.add_argument("--strict-price", action="store_true", help="drop events that don't state a price")
     ap.add_argument("--no-ongoing", action="store_true", help="hide long-running exhibitions and shows")
     ap.add_argument("--schools", action="store_true", help="include sessions only for school or organised groups")
     ap.add_argument("--sold-out", action="store_true", help="include events marked sold out")
@@ -414,7 +425,16 @@ def main():
             continue
         if e["sold_out"] and not args.sold_out:
             continue
+        e["price_min"], e["price_max"] = price_range(e["price"])
         if args.free and e["price"] != "free":
+            continue
+        if args.max_price is not None:
+            if e["price_min"] is None:
+                if args.strict_price:
+                    continue
+            elif e["price_min"] > args.max_price:
+                continue
+        elif args.strict_price and e["price_min"] is None:
             continue
         if ages and not fits_age(e, ages, args.strict_age):
             continue

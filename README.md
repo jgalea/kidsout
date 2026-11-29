@@ -31,6 +31,7 @@ kidsout                          the next 14 days
 kidsout --weekend --age 5,7      this weekend, for a 5 and a 7 year old
 kidsout --today --area cascais   today in Cascais
 kidsout --days 30 --free natal   free Christmas events in the next month
+kidsout --weekend --max-price 10 under €10 this weekend
 kidsout --from 2026-12-19 --to 2026-12-24 --no-ongoing
 ```
 
@@ -41,6 +42,8 @@ kidsout --from 2026-12-19 --to 2026-12-24 --no-ongoing
 | `--strict-age` | drop events that don't state an age |
 | `--area lisboa\|cascais` | one area, repeatable |
 | `--free` | free events only |
+| `--max-price EUR` | cheapest listed ticket at or under this many euros |
+| `--strict-price` | drop events that don't state a price |
 | `--no-ongoing` | hide exhibitions and shows that run for over a month |
 | `--schools` | include sessions only for school or organised groups |
 | `--sold-out` | include events marked sold out |
@@ -78,11 +81,11 @@ Listings are cached for 6 hours and event pages for 24 in `~/.cache/kidsout` (`K
   "audience": ["criancas"], "schools_only": false, "groups_only": false, "sold_out": false, "age_min": 7, "age_max": 12,
   "dates": ["2026-11-29"], "dates_exact": true, "first": "2026-11-29", "last": "2026-12-27", "ongoing": false,
   "times": "sáb: 10h30; dom: 10h30", "when": "1 agosto a 27 dezembro 2026",
-  "venue": "MAAT - Museu de Arte, Arquitetura e Tecnologia", "price": "€8", "price_note": "criança",
+  "venue": "MAAT - Museu de Arte, Arquitetura e Tecnologia", "price": "€8", "price_min": 8.0, "price_max": 8.0, "price_note": "criança",
   "description": "Para que serve a eletricidade? ...", "url": "https://www.agendalx.pt/events/...", "image": "https://...",
   "lang": "pt"}]}
 ```
 
-`dates` are the days the event runs inside the window. When `dates_exact` is `false` they're worked out from the opening days in the listing, so the event page has the final word. `price` is `"free"`, a euro amount or range, or the listing's own wording. `failed_sources` names any source that couldn't be reached on this run.
+`dates` are the days the event runs inside the window. When `dates_exact` is `false` they're worked out from the opening days in the listing, so the event page has the final word. `price` is `"free"`, a euro amount or range, or the listing's own wording; `price_min` and `price_max` are the same in euros (`0` when free, `null` when the listing gives none). `failed_sources` names any source that couldn't be reached on this run.
 
 Unofficial, read-only, and not connected to Lisbon or Cascais councils.
