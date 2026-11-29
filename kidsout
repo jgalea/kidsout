@@ -13,8 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 VERSION = "0.1.0"
-UA = f"miudos/{VERSION} (+https://github.com/jgalea/miudos)"
-CACHE = Path(os.environ.get("MIUDOS_CACHE", Path.home() / ".cache" / "miudos"))
+UA = f"kidsout/{VERSION} (+https://github.com/jgalea/kidsout)"
+CACHE = Path(os.environ.get("KIDSOUT_CACHE", Path.home() / ".cache" / "kidsout"))
 LIST_TTL = 6 * 3600
 EVENT_TTL = 24 * 3600
 
@@ -26,7 +26,7 @@ KIDS_AUDIENCE = {"criancas", "familias", "bebes", "jovens"}
 
 
 def die(msg, code=1):
-    print(f"miudos: {msg}", file=sys.stderr)
+    print(f"kidsout: {msg}", file=sys.stderr)
     sys.exit(code)
 
 
@@ -149,7 +149,7 @@ def agenda_lx(frm, to, refresh):
             return cached(f"agendalx/{e['id']}.json", EVENT_TTL, lambda: clean(
                 (re.search(r"(?s)<article\b.*?</article>", get(e["link"])) or [""])[0], 6000), refresh)
         except Exception as ex:
-            print(f"miudos: skipped page {e['link']}: {ex}", file=sys.stderr)
+            print(f"kidsout: skipped page {e['link']}: {ex}", file=sys.stderr)
             return ""
 
     picked = []
@@ -255,7 +255,7 @@ def cascais(frm, to, refresh):
         try:
             return cached(f"cascais/{ev_id}.json", EVENT_TTL, lambda: cascais_parse(get(url), url, ev_id), refresh)
         except Exception as ex:
-            print(f"miudos: skipped {url}: {ex}", file=sys.stderr)
+            print(f"kidsout: skipped {url}: {ex}", file=sys.stderr)
             return None
 
     with ThreadPoolExecutor(6) as pool:
@@ -368,7 +368,7 @@ def print_text(events, frm, to):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="miudos", description="Kids' and family events around Lisbon and Cascais.")
+    ap = argparse.ArgumentParser(prog="kidsout", description="Kids' and family events around Lisbon and Cascais.")
     ap.add_argument("search", nargs="*", help="words to match in title, description or venue")
     when = ap.add_mutually_exclusive_group()
     when.add_argument("--today", action="store_true", help="today only")
@@ -386,7 +386,7 @@ def main():
     ap.add_argument("--json", action="store_true", help="JSON output for scripts and AI agents")
     ap.add_argument("--refresh", action="store_true", help="ignore the cache and fetch everything again")
     ap.add_argument("--sources", action="store_true", help="list the sources and exit")
-    ap.add_argument("--version", action="version", version=f"miudos {VERSION}")
+    ap.add_argument("--version", action="version", version=f"kidsout {VERSION}")
     args = ap.parse_args()
 
     if args.sources:
@@ -406,7 +406,7 @@ def main():
             events.extend(fetch(frm, to, args.refresh))
         except Exception as ex:
             failed.append(key)
-            print(f"miudos: {key} failed: {ex}", file=sys.stderr)
+            print(f"kidsout: {key} failed: {ex}", file=sys.stderr)
 
     out = []
     for e in events:

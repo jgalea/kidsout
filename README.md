@@ -1,6 +1,6 @@
 <div align="center">
 
-# miudos
+# kidsout
 
 [![License](https://img.shields.io/badge/LICENSE-MIT-5C9E31?style=for-the-badge)](LICENSE)
 [![Python](https://img.shields.io/badge/PYTHON-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org)
@@ -18,20 +18,20 @@ Python 3.9+ standard library only. No account or API key.
 
 ```
 mkdir -p ~/.local/bin
-curl -fsSL https://raw.githubusercontent.com/jgalea/miudos/main/miudos -o ~/.local/bin/miudos
-chmod +x ~/.local/bin/miudos
+curl -fsSL https://raw.githubusercontent.com/jgalea/kidsout/main/kidsout -o ~/.local/bin/kidsout
+chmod +x ~/.local/bin/kidsout
 ```
 
-If `miudos` isn't found afterwards, add `~/.local/bin` to your PATH: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc` and open a new terminal.
+If `kidsout` isn't found afterwards, add `~/.local/bin` to your PATH: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc` and open a new terminal.
 
 ## Usage
 
 ```
-miudos                          the next 14 days
-miudos --weekend --age 5,7      this weekend, for a 5 and a 7 year old
-miudos --today --area cascais   today in Cascais
-miudos --days 30 --free natal   free Christmas events in the next month
-miudos --from 2026-12-19 --to 2026-12-24 --no-ongoing
+kidsout                          the next 14 days
+kidsout --weekend --age 5,7      this weekend, for a 5 and a 7 year old
+kidsout --today --area cascais   today in Cascais
+kidsout --days 30 --free natal   free Christmas events in the next month
+kidsout --from 2026-12-19 --to 2026-12-24 --no-ongoing
 ```
 
 | Option | What it does |
@@ -51,7 +51,7 @@ miudos --from 2026-12-19 --to 2026-12-24 --no-ongoing
 Words after the options search titles, descriptions and venues, accent-insensitive.
 
 ```
-$ miudos --today --age 7
+$ kidsout --today --age 7
   Sun 29 Nov     A Fábrica da Eletricidade para os mais pequenos
                  Lisboa · MAAT - Museu de Arte, Arquitetura e Tecnologia · ages 7–12 · €8
                  sáb: 10h30; dom: 10h30
@@ -65,11 +65,11 @@ $ miudos --today --age 7
 | `agendalx` | Lisboa | [Agenda LX](https://www.agendalx.pt), the city's culture agenda |
 | `cascais360` | Cascais | [Cascais 360](https://360.cascais.pt/pt/agenda/infantil), the council agenda's kids section |
 
-Listings are cached for 6 hours and event pages for 24 in `~/.cache/miudos` (`MIUDOS_CACHE` to move it), so repeat questions answer in under a second. Event text stays in Portuguese, as published.
+Listings are cached for 6 hours and event pages for 24 in `~/.cache/kidsout` (`KIDSOUT_CACHE` to move it), so repeat questions answer in under a second. Event text stays in Portuguese, as published.
 
 ## From an AI agent
 
-`--json` is built for agents. Give the agent the children's ages and interests, let it run `miudos --json` with the matching filters, and have it pick and explain what fits. Ages, prices and dates come straight from the listing text; a field the listing doesn't state is `null`.
+`--json` is built for agents. Give the agent the children's ages and interests, let it run `kidsout --json` with the matching filters, and have it pick and explain what fits. Ages, prices and dates come straight from the listing text; a field the listing doesn't state is `null`.
 
 ```
 {"from": "2026-11-29", "to": "2026-11-29", "ages": [7], "count": 33, "failed_sources": [], "events": [{
