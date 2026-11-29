@@ -1,0 +1,88 @@
+<div align="center">
+
+# miudos
+
+[![License](https://img.shields.io/badge/LICENSE-MIT-5C9E31?style=for-the-badge)](LICENSE)
+[![Python](https://img.shields.io/badge/PYTHON-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org)
+[![Built by](https://img.shields.io/badge/BUILT%20BY-JGALEA-8A2BE2?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jgalea)
+
+**What's on for kids around Lisbon and Cascais, from the terminal or your AI agent.**
+
+</div>
+
+Pulls the public city agendas, keeps what's meant for children and families, and filters by date, age, area and price. Shows, story hours, museum workshops, Christmas markets and exhibitions, each with its venue, times, ages, price and a link to book.
+
+Python 3.9+ standard library only. No account or API key.
+
+## Install
+
+```
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/jgalea/miudos/main/miudos -o ~/.local/bin/miudos
+chmod +x ~/.local/bin/miudos
+```
+
+If `miudos` isn't found afterwards, add `~/.local/bin` to your PATH: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc` and open a new terminal.
+
+## Usage
+
+```
+miudos                          the next 14 days
+miudos --weekend --age 5,7      this weekend, for a 5 and a 7 year old
+miudos --today --area cascais   today in Cascais
+miudos --days 30 --free natal   free Christmas events in the next month
+miudos --from 2026-12-19 --to 2026-12-24 --no-ongoing
+```
+
+| Option | What it does |
+|---|---|
+| `--today`, `--weekend`, `--days N` | the window (default 14 days); `--from` and `--to` take dates |
+| `--age N` | your children's ages, repeated or comma-separated; keeps events that suit at least one |
+| `--strict-age` | drop events that don't state an age |
+| `--area lisboa\|cascais` | one area, repeatable |
+| `--free` | free events only |
+| `--no-ongoing` | hide exhibitions and shows that run for over a month |
+| `--schools` | include sessions only for school or organised groups |
+| `--sold-out` | include events marked sold out |
+| `--json` | structured output |
+| `--refresh` | fetch again instead of using the cache |
+| `--sources` | list the sources |
+
+Words after the options search titles, descriptions and venues, accent-insensitive.
+
+```
+$ miudos --today --age 7
+  Sun 29 Nov     A Fábrica da Eletricidade para os mais pequenos
+                 Lisboa · MAAT - Museu de Arte, Arquitetura e Tecnologia · ages 7–12 · €8
+                 sáb: 10h30; dom: 10h30
+                 https://www.agendalx.pt/events/event/a-fabrica-da-eletricidade-para-os-mais-pequenos/
+```
+
+## Sources
+
+| Key | Area | Source |
+|---|---|---|
+| `agendalx` | Lisboa | [Agenda LX](https://www.agendalx.pt), the city's culture agenda |
+| `cascais360` | Cascais | [Cascais 360](https://360.cascais.pt/pt/agenda/infantil), the council agenda's kids section |
+
+Listings are cached for 6 hours and event pages for 24 in `~/.cache/miudos` (`MIUDOS_CACHE` to move it), so repeat questions answer in under a second. Event text stays in Portuguese, as published.
+
+## From an AI agent
+
+`--json` is built for agents. Give the agent the children's ages and interests, let it run `miudos --json` with the matching filters, and have it pick and explain what fits. Ages, prices and dates come straight from the listing text; a field the listing doesn't state is `null`.
+
+```
+{"from": "2026-11-29", "to": "2026-11-29", "ages": [7], "count": 33, "failed_sources": [], "events": [{
+  "id": "agendalx-206049", "source": "agendalx", "area": "Lisboa", "locality": null,
+  "title": "A Fábrica da Eletricidade para os mais pequenos", "subtitle": null, "category": "visitas guiadas",
+  "audience": ["criancas"], "schools_only": false, "groups_only": false, "sold_out": false, "age_min": 7, "age_max": 12,
+  "dates": ["2026-11-29"], "dates_exact": true, "first": "2026-11-29", "last": "2026-12-27", "ongoing": false,
+  "times": "sáb: 10h30; dom: 10h30", "when": "1 agosto a 27 dezembro 2026",
+  "venue": "MAAT - Museu de Arte, Arquitetura e Tecnologia", "price": "€8", "price_note": "criança",
+  "description": "Para que serve a eletricidade? ...", "url": "https://www.agendalx.pt/events/...", "image": "https://...",
+  "lang": "pt"}]}
+```
+
+`dates` are the days the event runs inside the window. When `dates_exact` is `false` they're worked out from the opening days in the listing, so the event page has the final word. `price` is `"free"`, a euro amount or range, or the listing's own wording. `failed_sources` names any source that couldn't be reached on this run.
+
+Unofficial, read-only, and not connected to Lisbon or Cascais councils.

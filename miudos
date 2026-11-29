@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+import argparse
+import datetime as dt
+import html
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+VERSION = "0.1.0"
+UA = f"miudos/{VERSION} (+https://github.com/jgalea/miudos)"
+CACHE = Path(os.environ.get("MIUDOS_CACHE", Path.home() / ".cache" / "miudos"))
+LIST_TTL = 6 * 3600
+EVENT_TTL = 24 * 3600
+
+PT_MONTHS = {m: i + 1 for i, m in enumerate(
+    ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"])}
+PT_DAYS = {"segunda": 0, "terca": 1, "quarta": 2, "quinta": 3, "sexta": 4, "sabado": 5, "domingo": 6}
+WEEKDAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+KIDS_AUDIENCE = {"criancas", "familias", "bebes", "jovens"}
+
+
+def die(msg, code=1):
+    print(f"miudos: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def fold(s):
+    s = unicodedata.normalize("NFKD", s or "")
+    return "".join(c for c in s if not unicodedata.combining(c)).lower()
+
+
+def get(url, timeout=30, tries=3):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "pt-PT,pt;q=0.9,en;q=0.8"})
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode(r.headers.get_content_charset() or "utf-8", "replace")
+        except Exception:
+            if attempt == tries - 1:
+                raise
+            time.sleep(2 * (attempt + 1))
+
+
+def cached(name, ttl, fetch, refresh):
+    path = CACHE / name
+    if not refresh and path.exists() and time.time() - path.stat().st_mtime < ttl:
+        return json.loads(path.read_text())
+    data = fetch()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False))
+    return data
+
+
+def clean(s, limit=None):
+    s = re.sub(r"(?s)<[^>]+>", " ", s or "")
+    s = re.sub(r"\s+", " ", html.unescape(s)).strip()
+    if limit and len(s) > limit:
+        s = s[:limit].rsplit(" ", 1)[0] + "…"
+    return s
+
+
+def ages_from(text):
+    t = fold(text)
+    lo, hi = [], []
+    for a, b, unit in re.findall(r"(\d{1,2})\s*(?:aos|a|e|-|–)\s*(?:os?\s+)?(\d{1,2})\s*(anos|meses)", t):
+        a, b = int(a), int(b)
+        if unit == "meses":
+            a, b = a // 12, max(1, -(-b // 12))
+        if a <= b <= 18:
+            lo.append(a)
+            hi.append(b)
+    for a in re.findall(r"(?:a partir dos?|maiores de|mais de)\s*(\d{1,2})\s*anos|\bm/\s*(\d{1,2})\b", t):
+        lo.append(int(a[0] or a[1]))
+    for a in re.findall(r"ate aos\s*(\d{1,2})\s*anos", t):
+        hi.append(int(a))
+    return (min(lo) if lo else None), (max(hi) if hi else None)
+
+
+def baby_ages(title, audience, lo, hi):
+    if lo is None and hi is None and ("bebe" in fold(title) or audience == ["bebes"]):
+        return 0, 3
+    return lo, hi
+
+
+def overlap_dates(start, end, frm, to, weekdays=None):
+    d, out = max(start, frm), []
+    while d <= min(end, to):
+        if not weekdays or d.weekday() in weekdays:
+            out.append(d)
+        d += dt.timedelta(days=1)
+    return out
+
+
+def weekdays_from(text):
+    t = fold(text)
+    ordinal = {"2": "segunda", "3": "terca", "4": "quarta", "5": "quinta", "6": "sexta"}
+    t = re.sub(r"\b([2-6])\s*[aªº]\.?(?:\s*-?\s*feiras?)?", lambda m: ordinal[m.group(1)], t)
+    days = set()
+    if re.search(r"fins? de semana", t):
+        days |= {5, 6}
+    if "dias uteis" in t:
+        days |= {0, 1, 2, 3, 4}
+    names = "|".join(PT_DAYS)
+    for a, b in re.findall(rf"({names})s?(?:-feira)?s?\s+a\s+({names})", t):
+        i, j = PT_DAYS[a], PT_DAYS[b]
+        days |= set(range(i, j + 1)) if i <= j else set(range(i, 7)) | set(range(0, j + 1))
+    for n in re.findall(rf"\b({names})s?\b", t):
+        days.add(PT_DAYS[n])
+    return days
+
+
+# ---- Agenda LX (Lisboa) ----
+
+def alx_price(e):
+    cat = e.get("price_cat")
+    if cat == "free":
+        return "free", None
+    vals = re.findall(r's:5:"value";s:\d+:"([^"]*)"', e.get("price_val") or "")
+    notes = re.findall(r's:11:"description";s:\d+:"([^"]*)"', e.get("price_val") or "")
+    nums = sorted({float(n.replace(",", ".")) for v in vals for n in re.findall(r"\d+(?:[.,]\d+)?", v)})
+    if not nums:
+        return None, None
+    fmt = lambda n: f"€{n:g}"
+    price = fmt(nums[0]) if len(nums) == 1 else f"{fmt(nums[0])}–{fmt(nums[-1])}"
+    return price, "; ".join(notes) or None
+
+
+def agenda_lx(frm, to, refresh):
+    def fetch():
+        out, page = [], 1
+        while page <= 60:
+            batch = json.loads(get(f"https://www.agendalx.pt/wp-json/agendalx/v1/events?per_page=50&page={page}"))
+            if not batch:
+                break
+            out.extend(batch)
+            page += 1
+        return out
+
+    def page_text(e):
+        try:
+            return cached(f"agendalx/{e['id']}.json", EVENT_TTL, lambda: clean(
+                (re.search(r"(?s)<article\b.*?</article>", get(e["link"])) or [""])[0], 6000), refresh)
+        except Exception as ex:
+            print(f"miudos: skipped page {e['link']}: {ex}", file=sys.stderr)
+            return ""
+
+    picked = []
+    for e in cached("agendalx.json", LIST_TTL, fetch, refresh):
+        aud_raw = list((e.get("target_audience") or {}).values()) if isinstance(e.get("target_audience"), dict) else []
+        tag_raw = list((e.get("tags_name_list") or {}).values()) if isinstance(e.get("tags_name_list"), dict) else []
+        audience = sorted({fold(a["name"]) for a in aud_raw + tag_raw if fold(a["name"]) in KIDS_AUDIENCE | {"escolas"}})
+        plus = [int(m) for a in aud_raw for m in re.findall(r"^\+(\d+)$", a["name"])]
+        desc = clean(" ".join(e.get("description") or []))
+        title = clean(e["title"]["rendered"])
+        kid_text = re.search(r"crianc|famili|infantil|miud|bebe|para os mais pequenos|pais e filhos|\bm/\d", fold(f"{title} {e.get('subtitle') or ''} {desc}"))
+        if not (set(audience) & KIDS_AUDIENCE or kid_text or (plus and min(plus) < 12)):
+            continue
+        dates = sorted({d for d in e.get("occurences") or [] if frm.isoformat() <= d <= to.isoformat()})
+        if dates:
+            picked.append((e, title, desc, audience, plus, dates))
+
+    with ThreadPoolExecutor(6) as pool:
+        texts = list(pool.map(page_text, [x[0] for x in picked]))
+    events = []
+    for (e, title, desc, audience, plus, dates), text in zip(picked, texts):
+        age_min, age_max = ages_from(f"{title} {desc} {text}")
+        if plus:
+            age_min = max(age_min or 0, min(plus))
+        age_min, age_max = baby_ages(title, audience, age_min, age_max)
+        price, price_note = alx_price(e)
+        span = [d for d in (e.get("StartDate"), e.get("LastDate")) if d]
+        events.append({
+            "id": f"agendalx-{e['id']}", "source": "agendalx", "area": "Lisboa",
+            "title": title, "subtitle": clean(e.get("subtitle")) or None,
+            "category": clean(e.get("subject")) or None, "audience": audience,
+            "schools_only": audience == ["escolas"], "groups_only": False,
+            "sold_out": bool(re.search(r"esgotad", fold(f"{title} {desc} {text[:600]}"))),
+            "age_min": age_min, "age_max": age_max,
+            "dates": dates, "dates_exact": True,
+            "first": span[0] if span else dates[0], "last": span[-1] if span else dates[-1],
+            "times": clean(e.get("string_times")) or None, "when": clean(e.get("string_dates")) or None,
+            "venue": ", ".join(v["name"] for v in (e.get("venue") or {}).values()) or None, "locality": None,
+            "price": price, "price_note": price_note,
+            "description": clean(desc, 400) or None, "url": e["link"], "image": e.get("featured_media_large"),
+            "lang": "pt",
+        })
+    return events
+
+
+# ---- Cascais 360 ----
+
+def cascais_parse(page, url, ev_id):
+    start = page.find('class="evento full')
+    body = page[start:start + 80000] if start >= 0 else page
+    body = re.sub(r"(?is)<(script|style|svg)\b.*?</\1>", " ", body)
+    title = re.search(r"<title>([^<|]+)", page)
+    title = html.unescape(clean(title.group(1))) if title else None
+    fields, parts = {}, re.split(r'class="field--label"[^>]*>', body)
+    for p in parts[1:]:
+        label, _, rest = p.partition("<")
+        fields[fold(clean(label))] = clean(re.sub(r"<[^>]*$", "", "<" + rest), 2000)
+    dates = []
+    data = fields.get("data", "")
+    for d, m, y in re.findall(r"(\d{1,2})\s+([A-Za-zçÇ]{3})[a-zç]*\.?\s+(\d{4})", data):
+        try:
+            dates.append(dt.date(int(y), PT_MONTHS[fold(m)[:3]], int(d)).isoformat())
+        except (KeyError, ValueError):
+            pass
+    horario = re.sub(r"\[ ver detalhe \]", "", fields.get("horario", "")).strip()
+    if not horario and "|" in data:
+        horario = data.split("|", 1)[1].strip()
+    local = fields.get("local", "")
+    venue = re.search(r"Nome (.*?) Morada", local)
+    freg = re.search(r"Freguesia (.*?) Geolocaliza", local)
+    price_txt = re.sub(r"\[ \+ info \]|\bcomprar\b", " ", fields.get("preco", "")).strip(" -|")
+    image = re.search(r'<meta property="og:image" content="([^"]+)"', page)
+    crumbs = [clean(c) for c in re.findall(r'(?s)<li[^>]*class="[^"]*breadcrumb[^"]*"[^>]*>(.*?)</li>', page)]
+    desc = fields.get("descricao", "")
+    desc = re.split(r"\S+@\S+|Mais Info", desc)[0].strip()
+    f = fold(f"{horario} {desc}")
+    schools = bool(re.search(r"\bescolas\b|grupos escolares|instituicoes", fold(horario))) and not re.search(
+        r"famil|publico|fins? de semana|sabado|domingo", fold(horario))
+    groups = bool(re.search(r"(?:destinam-se|destina-se|apenas|exclusivamente)\s+a\s+grupos|grupos (?:superiores|com mais|de no minimo|minimo)", f))
+    return {
+        "id": f"cascais-{ev_id}", "source": "cascais360", "area": "Cascais",
+        "title": title, "subtitle": None,
+        "category": crumbs[-1] if crumbs else None, "audience": ["criancas"] + (["escolas"] if "escola" in fold(horario) else []),
+        "schools_only": schools, "groups_only": groups, "sold_out": "esgotad" in f,
+        "age_text": f"{horario} {desc}", "horario": horario, "raw_dates": sorted(set(dates)),
+        "venue": venue.group(1).strip() if venue else (local[:80] or None),
+        "locality": freg.group(1).strip() if freg else None,
+        "price": "free" if re.search(r"gratuit|entrada livre|acesso livre|^livre$", fold(price_txt)) else (price_txt[:120] or None),
+        "price_note": None, "description": clean(desc, 400) or None, "url": url,
+        "image": image.group(1) if image else None, "lang": "pt",
+    }
+
+
+def cascais(frm, to, refresh):
+    listing = cached("cascais-list.json", LIST_TTL, lambda: sorted(set(re.findall(
+        r"/pt/agenda/[a-z0-9-]+\?id=[0-9]+", get("https://360.cascais.pt/pt/agenda/infantil")))), refresh)
+
+    def one(path):
+        ev_id = path.split("id=")[1]
+        url = "https://360.cascais.pt" + path
+        try:
+            return cached(f"cascais/{ev_id}.json", EVENT_TTL, lambda: cascais_parse(get(url), url, ev_id), refresh)
+        except Exception as ex:
+            print(f"miudos: skipped {url}: {ex}", file=sys.stderr)
+            return None
+
+    with ThreadPoolExecutor(6) as pool:
+        raw = [r for r in pool.map(one, listing) if r]
+    events = []
+    for r in raw:
+        rd = [dt.date.fromisoformat(d) for d in r.pop("raw_dates")]
+        if not rd:
+            continue
+        start, end = rd[0], rd[-1]
+        horario = r.pop("horario")
+        if len(rd) > 2:
+            dates = [d for d in rd if frm <= d <= to]
+        else:
+            dates = overlap_dates(start, end, frm, to, weekdays_from(horario))
+        if not dates:
+            continue
+        age_min, age_max = baby_ages(r["title"], [], *ages_from(f"{r['title']} {r.pop('age_text')}"))
+        r.update({"age_min": age_min, "age_max": age_max, "dates": [d.isoformat() for d in dates],
+                  "dates_exact": len(rd) > 2 or start == end, "first": start.isoformat(), "last": end.isoformat(),
+                  "times": horario or None, "when": f"{start:%d %b %Y} – {end:%d %b %Y}" if start != end else f"{start:%d %b %Y}"})
+        events.append(r)
+    return events
+
+
+SOURCES = {
+    "agendalx": ("Lisboa", "Agenda LX, Lisbon's city culture agenda", agenda_lx),
+    "cascais360": ("Cascais", "Cascais 360, the Cascais council agenda (kids section)", cascais),
+}
+
+
+# ---- filtering and output ----
+
+def window(args):
+    today = dt.date.today()
+    if args.today:
+        return today, today
+    if args.weekend:
+        sat = today + dt.timedelta(days=(5 - today.weekday()) % 7)
+        if today.weekday() == 6:
+            sat = today - dt.timedelta(days=1)
+        return max(sat, today), sat + dt.timedelta(days=1)
+    frm = dt.date.fromisoformat(args.from_) if args.from_ else today
+    to = dt.date.fromisoformat(args.to) if args.to else frm + dt.timedelta(days=args.days - 1)
+    if to < frm:
+        die("--to is before --from")
+    return frm, to
+
+
+def fits_age(e, ages, strict):
+    if e["age_min"] is None and e["age_max"] is None:
+        return not strict
+    lo = e["age_min"] if e["age_min"] is not None else 0
+    hi = e["age_max"] if e["age_max"] is not None else 99
+    return any(lo <= a <= hi for a in ages)
+
+
+def parse_ages(values):
+    out = []
+    for v in values or []:
+        for a in re.split(r"[,\s]+", v.strip()):
+            if a:
+                if not a.isdigit():
+                    die(f"--age takes whole years, got {a!r}")
+                out.append(int(a))
+    return out
+
+
+def fmt_date(iso):
+    d = dt.date.fromisoformat(iso)
+    return f"{WEEKDAY[d.weekday()]} {d.day} {d:%b}"
+
+
+def age_label(e):
+    lo, hi = e["age_min"], e["age_max"]
+    if lo is None and hi is None:
+        return None
+    if hi is None:
+        return f"{lo}+"
+    return f"{lo or 0}–{hi}"
+
+
+def print_text(events, frm, to):
+    dated = [e for e in events if not e["ongoing"]]
+    ongoing = [e for e in events if e["ongoing"]]
+    span = fmt_date(frm.isoformat()) if frm == to else f"{fmt_date(frm.isoformat())} – {fmt_date(to.isoformat())}"
+    print(f"{len(events)} events, {span}\n")
+
+    def line(e, when):
+        bits = [b for b in (e["area"] + (f" · {e['venue']}" if e["venue"] else ""), age_label(e) and f"ages {age_label(e)}",
+                            e["price"]) if b]
+        print(f"  {when:<14} {e['title']}")
+        print(f"  {'':<14} {' · '.join(bits)}")
+        note = "" if e["dates_exact"] else "check days on the page"
+        if e["times"] or note:
+            print(f"  {'':<14} {' · '.join(b for b in ((e['times'] or '')[:110], note) if b)}")
+        print(f"  {'':<14} {e['url']}\n")
+
+    for e in dated:
+        when = fmt_date(e["dates"][0]) + (f" +{len(e['dates']) - 1}" if len(e["dates"]) > 1 else "")
+        line(e, when)
+    if ongoing:
+        print("Ongoing\n")
+        for e in ongoing:
+            line(e, "until " + fmt_date(e["last"]))
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="miudos", description="Kids' and family events around Lisbon and Cascais.")
+    ap.add_argument("search", nargs="*", help="words to match in title, description or venue")
+    when = ap.add_mutually_exclusive_group()
+    when.add_argument("--today", action="store_true", help="today only")
+    when.add_argument("--weekend", action="store_true", help="this (or the next) Saturday and Sunday")
+    when.add_argument("--days", type=int, default=14, help="days ahead from --from (default 14)")
+    ap.add_argument("--from", dest="from_", metavar="YYYY-MM-DD", help="start date (default today)")
+    ap.add_argument("--to", metavar="YYYY-MM-DD", help="end date")
+    ap.add_argument("--age", action="append", metavar="N", help="child's age in years; repeat or comma-separate for several")
+    ap.add_argument("--strict-age", action="store_true", help="drop events that don't state an age")
+    ap.add_argument("--area", action="append", choices=sorted({a.lower() for a, _, _ in SOURCES.values()}), help="limit to an area")
+    ap.add_argument("--free", action="store_true", help="free events only")
+    ap.add_argument("--no-ongoing", action="store_true", help="hide long-running exhibitions and shows")
+    ap.add_argument("--schools", action="store_true", help="include sessions only for school or organised groups")
+    ap.add_argument("--sold-out", action="store_true", help="include events marked sold out")
+    ap.add_argument("--json", action="store_true", help="JSON output for scripts and AI agents")
+    ap.add_argument("--refresh", action="store_true", help="ignore the cache and fetch everything again")
+    ap.add_argument("--sources", action="store_true", help="list the sources and exit")
+    ap.add_argument("--version", action="version", version=f"miudos {VERSION}")
+    args = ap.parse_args()
+
+    if args.sources:
+        for key, (area, desc, _) in SOURCES.items():
+            print(f"{key:<12} {area:<8} {desc}")
+        return
+
+    frm, to = window(args)
+    ages = parse_ages(args.age)
+    areas = {a.lower() for a in args.area or []}
+    query = [fold(q) for q in args.search]
+    events, failed = [], []
+    for key, (area, _, fetch) in SOURCES.items():
+        if areas and area.lower() not in areas:
+            continue
+        try:
+            events.extend(fetch(frm, to, args.refresh))
+        except Exception as ex:
+            failed.append(key)
+            print(f"miudos: {key} failed: {ex}", file=sys.stderr)
+
+    out = []
+    for e in events:
+        if (e["schools_only"] or e["groups_only"]) and not args.schools:
+            continue
+        if e["sold_out"] and not args.sold_out:
+            continue
+        if args.free and e["price"] != "free":
+            continue
+        if ages and not fits_age(e, ages, args.strict_age):
+            continue
+        hay = fold(f"{e['title']} {e['subtitle'] or ''} {e['description'] or ''} {e['venue'] or ''} {e['category'] or ''}")
+        if query and not all(q in hay for q in query):
+            continue
+        run_days = (dt.date.fromisoformat(e["last"]) - dt.date.fromisoformat(e["first"])).days
+        e["ongoing"] = run_days > 30
+        if args.no_ongoing and e["ongoing"]:
+            continue
+        out.append(e)
+    out.sort(key=lambda e: (e["ongoing"], e["dates"][0], e["title"] or ""))
+
+    if args.json:
+        print(json.dumps({"from": frm.isoformat(), "to": to.isoformat(), "ages": ages, "count": len(out),
+                          "failed_sources": failed, "events": out}, ensure_ascii=False, indent=1))
+    else:
+        print_text(out, frm, to)
+    if failed and not out:
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
