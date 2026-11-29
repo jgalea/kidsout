@@ -27,7 +27,7 @@ KIDS_AUDIENCE = {"criancas", "familias", "bebes", "jovens"}
 AREAS = {"Lisboa": (38.7223, -9.1393), "Cascais": (38.6979, -9.4215), "Sintra": (38.8029, -9.3817),
          "Mafra": (38.9369, -9.3277), "Odivelas": (38.7927, -9.1838), "Almada": (38.6790, -9.1569),
          "Palmela": (38.5690, -8.9013), "Sesimbra": (38.4445, -9.1015), "Torres Vedras": (39.0911, -9.2586),
-         "Óbidos": (39.3606, -9.1571)}
+         "Óbidos": (39.3606, -9.1571), "Setúbal": (38.5244, -8.8882)}
 INDOOR = (r"museu|teatro|auditorio|biblioteca|pavilhao|cinema|cinemateca|centro cultural|centro de ciencia|ciencia viva|"
           r"\bsala\b|galeria|gallery|casa-museu|palacio|igreja|mosteiro|convento|aquario|oceanario|planetario|fundacao|academia|"
           r"cineteatro|culturgest|lu\.ca|boutique da cultura|forum|atelier|estudio|borboletario|cordoaria|arquivo|coliseu")
@@ -52,8 +52,8 @@ def get(url, timeout=30, tries=3):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.read().decode(r.headers.get_content_charset() or "utf-8", "replace")
-        except Exception:
-            if attempt == tries - 1:
+        except Exception as ex:
+            if attempt == tries - 1 or getattr(ex, "code", None) in (403, 404, 410, 429):
                 raise
             time.sleep(2 * (attempt + 1))
 
@@ -407,29 +407,111 @@ def rss_start(pub):
     return day, (None if hhmm == "00:00" else hhmm)
 
 
-def feed_source(area, url, tag=None, key=None):
+PT_FULL = {m: i + 1 for i, m in enumerate(["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho",
+                                           "agosto", "setembro", "outubro", "novembro", "dezembro"])}
+
+
+STOP = (r"Local:|Preço:|Organização:|Promotor:|Informações:|Adicionar a calendário|Partilhar|Endereço web:|"
+        r"Destinatários:|Classificação etária:|Público-alvo:|Inscrições:|Contactos?:|Esta atividade integra")
+
+
+def labelled(text, label, stop=STOP):
+    m = re.search(rf"{label}:\s*(.*?)\s*(?:{stop}|$)", text)
+    return m.group(1).strip(" |") or None if m else None
+
+
+def wm_detail(page):
+    starts = re.findall(r'atc_date_start">(\d{4}-\d{2}-\d{2})', page)
+    ends = re.findall(r'atc_date_end">(\d{4}-\d{2}-\d{2})', page)
+    body = clean(re.sub(r"(?is)<(script|style|svg|nav|header|footer)\b.*?</\1>", " ", page))
+    return {"start": starts[0] if starts else None, "end": ends[0] if ends else None,
+            "times": labelled(body, "Horário"), "venue": labelled(body, "Local"), "price": labelled(body, "Preço"),
+            "ages": " ".join(filter(None, (labelled(body, l) for l in ("Destinatários", "Classificação etária", "Público-alvo")))),
+            "kids": False}
+
+
+def tv_detail(page):
+    date = re.search(r'(?s)class="articles-date">(.*?)</p>', page)
+    date = clean(date.group(1)) if date else ""
+    found = []
+    parts = re.findall(r"(\d{1,2})(?:\.?º)? de ([a-zç]+)(?: de (\d{4}))?", fold(date))
+    year = next((int(y) for _, _, y in parts if y), None)
+    for d, m, y in parts:
+        try:
+            day = dt.date(int(y) if y else year, PT_FULL[m], int(d))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not y and found and day < found[-1]:
+            day = day.replace(year=day.year + 1)
+        year = day.year
+        found.append(day)
+    body = clean(re.sub(r"(?is)<(script|style|svg|nav|header|footer)\b.*?</\1>", " ", page))
+    found.sort()
+    return {"start": found[0].isoformat() if found else None, "end": found[-1].isoformat() if found else None,
+            "times": (re.search(TIME_RE, date) or [None])[0], "venue": labelled(body, "Local"),
+            "price": labelled(body, "Preço") or labelled(body, "Bilhetes?"),
+            "ages": " ".join(filter(None, (labelled(body, l) for l in ("Destinatários", "Classificação etária", "Público-alvo")))),
+            "kids": "evento infantojuvenil" in fold(body)}
+
+
+def feed_source(area, url, tag=None, key=None, detail=wm_detail, detail_all=False):
+    key = key or fold(area)
+
+    host = re.match(r"https://[^/]+/", url).group(0)
+
     def fetch(frm, to, refresh):
-        xml = cached(f"{key or fold(area)}.json", LIST_TTL, lambda: get(url), refresh)
-        events = []
+        xml = cached(f"{key}.json", LIST_TTL, lambda: get(url), refresh)
+        picked, seen = [], set()
         for it in rss_items(xml):
-            blob = fold(f"{it['title']} {it['text']}")
-            if not ((tag and tag in it["cats"]) or kid_match(it["title"], it["text"])):
-                continue
             start, hhmm = rss_start(it["pub"])
-            if not start or not frm <= start <= to:
+            if not start or start > to or (frm - start).days > (60 if detail_all else 400):
                 continue
-            link = it["link"] if "/evento" in it["link"] or "/agenda/" in it["link"] else (it["guid"] or it["link"])
-            times = hhmm or (re.search(TIME_RE, it["text"]) or [None])[0]
-            age_min, age_max = baby_ages(it["title"], [], *ages_from(f"{it['title']} {it['text']}"))
+            kid = bool(tag and tag in it["cats"]) or kid_match(it["title"], it["text"])
+            if kid or detail_all:
+                link = it["link"] if "/evento" in it["link"] or "/agenda/" in it["link"] else (it["guid"] or it["link"])
+                link = link.replace("http://", "https://")
+                if link not in seen:
+                    seen.add(link)
+                    picked.append((it, start, hhmm, kid, link))
+
+        def one(item):
+            link = item[4]
+            if not detail or not link.startswith(host):
+                return None
+            try:
+                return cached(f"{key}/{hashlib.sha1(link.encode()).hexdigest()[:16]}.json", EVENT_TTL,
+                              lambda: detail(get(link)), refresh)
+            except Exception as ex:
+                print(f"kidsout: skipped {link}: {ex}", file=sys.stderr)
+                return None
+
+        with ThreadPoolExecutor(6) as pool:
+            details = list(pool.map(one, picked))
+        events = []
+        for (it, start, hhmm, kid, link), d in zip(picked, details):
+            d = d or {}
+            if not (kid or d.get("kids")):
+                continue
+            try:
+                first = dt.date.fromisoformat(d["start"]) if d.get("start") else start
+                last = dt.date.fromisoformat(d["end"]) if d.get("end") else first
+            except ValueError:
+                first = last = start
+            times = d.get("times") or hhmm or (re.search(TIME_RE, it["text"]) or [None])[0]
+            days = dated(it["title"], first, last, frm, to, weekdays_from(times or "") if first != last else None)
+            if not days:
+                continue
+            blob = fold(f"{it['title']} {it['text']}")
+            age_min, age_max = baby_ages(it["title"], [], *ages_from(f"{it['title']} {d.get('ages') or ''} {it['text']}"))
             events.append(event(
-                id=f"{key or fold(area)}-{re.sub(r'[^a-z0-9]+', '-', link.lower())[-60:]}", source=key or fold(area),
+                id=f"{key}-{hashlib.sha1(link.encode()).hexdigest()[:10]}", source=key,
                 area=area, title=it["title"], category=", ".join(c for c in it["cats"] if not c.startswith("AR|")) or None,
-                audience=["criancas"] if tag and tag in it["cats"] else [],
+                audience=["criancas"] if (tag and tag in it["cats"]) or d.get("kids") else [],
                 schools_only=any(re.search(r"\bescolas\b|escolar", fold(c)) for c in it["cats"]), sold_out="esgotad" in blob,
-                age_min=age_min, age_max=age_max, dates=[start.isoformat()], first=start.isoformat(),
-                last=start.isoformat(), times=times, price=text_price(it["text"]),
-                description=clean(it["text"], 400) or None, url=link.replace("http://", "https://"),
-                image=it["image"]))
+                age_min=age_min, age_max=age_max, dates=days, dates_exact=first == last, first=first.isoformat(),
+                last=last.isoformat(), times=times, venue=d.get("venue"),
+                price=text_price(d.get("price") or "") or text_price(it["text"]),
+                description=clean(it["text"], 400) or None, url=link, image=it["image"]))
         return events
     return fetch
 
@@ -538,54 +620,102 @@ def sintra(frm, to, refresh):
 
 # ---- single-event sites with schema.org JSON-LD ----
 
+def jsonld_events(page):
+    out = []
+    for raw in re.findall(r"(?s)<script[^>]*application/ld\+json[^>]*>(.*?)</script>", page):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            continue
+        nodes = data.get("@graph", [data]) if isinstance(data, dict) else data if isinstance(data, list) else []
+        nodes = [n for n in nodes if isinstance(n, dict)]
+        kind = lambda n: {str(t).rsplit("/", 1)[-1] for t in (n.get("@type") if isinstance(n.get("@type"), list) else [n.get("@type")])}
+        places = {n.get("@id"): n for n in nodes if "Place" in kind(n)}
+        for n in nodes:
+            if not kind(n) & {"Event", "Festival", "ChildrensEvent"}:
+                continue
+            try:
+                d0 = dt.date.fromisoformat(str(n["startDate"])[:10])
+                d1 = dt.date.fromisoformat(str(n.get("endDate") or n["startDate"])[:10])
+            except (KeyError, ValueError):
+                continue
+            hm = lambda s: (re.search(r"T(\d{2}:\d{2})", str(s or "")) or [None, None])[1]
+            t0, t1 = hm(n.get("startDate")), hm(n.get("endDate"))
+            loc = n.get("location") or {}
+            loc = places.get(loc.get("@id"), loc) if isinstance(loc, dict) else {}
+            offers = n.get("offers") or {}
+            offers = offers[0] if isinstance(offers, list) and offers else offers
+            offers = offers if isinstance(offers, dict) else {}
+            try:
+                lo = float(offers.get("lowPrice", offers.get("price")))
+                hi = float(offers.get("highPrice", offers.get("price", lo)))
+            except (TypeError, ValueError):
+                lo = hi = None
+            price = ("free" if n.get("isAccessibleForFree") is True or lo == 0 else
+                     None if lo is None else f"€{lo:g}" if lo == hi else f"€{lo:g}–€{hi:g}")
+            image = n.get("image")
+            image = image[0] if isinstance(image, list) and image else image
+            image = image.get("url") if isinstance(image, dict) else image
+            times = None
+            if t0 and t0 != "00:00":
+                times = t0 + (f"–{t1}" if t1 and d0 == d1 and t1 > t0 else "")
+            out.append({"name": clean(n.get("name")), "start": d0, "end": d1, "times": times,
+                        "venue": clean(loc.get("name")) or None, "price": price,
+                        "description": clean(n.get("description")), "url": n.get("url"),
+                        "image": image if isinstance(image, str) and image else None})
+    return out
+
+
 def jsonld_source(area, url, key):
     def fetch(frm, to, refresh):
         page = cached(f"{key}.json", LIST_TTL, lambda: get(url), refresh)
         events = []
-        for raw in re.findall(r"(?s)<script[^>]*application/ld\+json[^>]*>(.*?)</script>", page):
-            try:
-                data = json.loads(raw)
-            except ValueError:
+        for n in jsonld_events(page):
+            days = dated(n["name"], n["start"], n["end"], frm, to)
+            if not days:
                 continue
-            nodes = data.get("@graph", [data]) if isinstance(data, dict) else data
-            kind = lambda n: {str(t).rsplit("/", 1)[-1] for t in (n.get("@type") if isinstance(n.get("@type"), list) else [n.get("@type")])}
-            nodes = [n for n in nodes if isinstance(n, dict)]
-            places = {n.get("@id"): n for n in nodes if "Place" in kind(n)}
-            for n in nodes:
-                if not kind(n) & {"Event", "Festival", "ChildrensEvent"}:
-                    continue
-                try:
-                    start = dt.date.fromisoformat(str(n["startDate"])[:10])
-                    end = dt.date.fromisoformat(str(n.get("endDate") or n["startDate"])[:10])
-                except (KeyError, ValueError):
-                    continue
-                days = dated(n.get("name"), start, end, frm, to)
-                if not days:
-                    continue
-                loc = n.get("location") or {}
-                loc = places.get(loc.get("@id"), loc) if isinstance(loc, dict) else {}
-                offers = n.get("offers") or {}
-                offers = offers[0] if isinstance(offers, list) and offers else offers
-                offers = offers if isinstance(offers, dict) else {}
-                try:
-                    lo = float(offers.get("lowPrice", offers.get("price")))
-                    hi = float(offers.get("highPrice", offers.get("price", lo)))
-                except (TypeError, ValueError):
-                    lo = hi = None
-                price = ("free" if n.get("isAccessibleForFree") is True or lo == 0 else
-                         None if lo is None else f"€{lo:g}" if lo == hi else f"€{lo:g}–€{hi:g}")
-                image = n.get("image")
-                image = image[0] if isinstance(image, list) and image else image
-                image = image.get("url") if isinstance(image, dict) else image
-                events.append(event(
-                    id=f"{key}-{start.isoformat()}", source=key, area=area, title=clean(n.get("name")),
-                    audience=["familias"], dates=days, dates_exact=start == end, first=start.isoformat(),
-                    last=end.isoformat(), venue=clean(loc.get("name")) or None, price=price,
-                    description=clean(n.get("description"), 400) or None, url=n.get("url") or url,
-                    image=image if isinstance(image, str) else None))
+            events.append(event(
+                id=f"{key}-{n['start'].isoformat()}", source=key, area=area, title=n["name"], audience=["familias"],
+                dates=days, dates_exact=n["start"] == n["end"], first=n["start"].isoformat(), last=n["end"].isoformat(),
+                times=n["times"], venue=n["venue"], price=n["price"], description=clean(n["description"], 400) or None,
+                url=n["url"] or url, image=n["image"]))
         return events
     return fetch
 
+
+def setubal(frm, to, refresh):
+    api = "https://visitsetubal.com/wp-json/wp/v2/mec-events?per_page=40&orderby=modified&order=desc&_fields=id,link,title"
+    listing = cached("setubal.json", LIST_TTL, lambda: json.loads(get(api)), refresh)
+
+    def one(e):
+        if not str(e.get("link", "")).startswith("https://visitsetubal.com/") or not re.fullmatch(r"\d+", str(e.get("id"))):
+            return []
+        try:
+            return cached(f"setubal/{e['id']}.json", EVENT_TTL, lambda: [
+                {**n, "start": n["start"].isoformat(), "end": n["end"].isoformat()} for n in jsonld_events(get(e["link"]))], refresh)
+        except Exception as ex:
+            print(f"kidsout: skipped {e.get('link')}: {ex}", file=sys.stderr)
+            return []
+
+    with ThreadPoolExecutor(2) as pool:
+        found = list(pool.map(one, listing))
+    events = []
+    for e, nodes in zip(listing, found):
+        for n in nodes[:1]:
+            title = n["name"] or html.unescape(clean(e["title"]["rendered"]))
+            if not kid_match(title, n["description"] or ""):
+                continue
+            start, end = dt.date.fromisoformat(n["start"]), dt.date.fromisoformat(n["end"])
+            days = dated(title, start, end, frm, to)
+            if not days:
+                continue
+            age_min, age_max = baby_ages(title, [], *ages_from(f"{title} {n['description']}"))
+            events.append(event(
+                id=f"setubal-{e['id']}", source="setubal", area="Setúbal", title=title, age_min=age_min, age_max=age_max,
+                dates=days, dates_exact=start == end, first=start.isoformat(), last=end.isoformat(), times=n["times"],
+                venue=n["venue"], price=n["price"], sold_out="esgotad" in fold(n["description"]),
+                description=clean(n["description"], 400) or None, url=e["link"], image=n["image"]))
+    return events
 
 SOURCES = {
     "agendalx": ("Lisboa", "Agenda LX, Lisbon's city culture agenda", agenda_lx),
@@ -596,7 +726,8 @@ SOURCES = {
     "almada": ("Almada", "Almada council agenda (families and children)", almada),
     "palmela": ("Palmela", "Palmela council agenda", feed_source("Palmela", "https://www.cm-palmela.pt/pages/2943.rss", tag="AR|Infantil")),
     "sesimbra": ("Sesimbra", "Sesimbra council agenda", feed_source("Sesimbra", "https://www.sesimbra.pt/pages/agenda-online.rss", tag="AR|Infantil")),
-    "torresvedras": ("Torres Vedras", "Torres Vedras council agenda", feed_source("Torres Vedras", "https://www.cm-tvedras.pt/rss/agenda/", key="torresvedras")),
+    "torresvedras": ("Torres Vedras", "Torres Vedras council agenda", feed_source("Torres Vedras", "https://www.cm-tvedras.pt/rss/agenda/", key="torresvedras", detail=tv_detail, detail_all=True)),
+    "setubal": ("Setúbal", "Visit Setúbal events (council tourism)", setubal),
     "obidos": ("Óbidos", "Óbidos council agenda", feed_source("Óbidos", "https://www.cm-obidos.pt/pages/viver%2Fprogramacao-eventos.rss")),
     "obidosvilanatal": ("Óbidos", "Óbidos Vila Natal, the Christmas village in the castle", jsonld_source("Óbidos", "https://obidosvilanatal.pt/", "obidosvilanatal")),
 }
@@ -685,7 +816,7 @@ def print_text(events, frm, to):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="kidsout", description="Kids' and family events around Lisbon, from Óbidos to Sesimbra.")
+    ap = argparse.ArgumentParser(prog="kidsout", description="Kids' and family events around Lisbon, from Óbidos to Setúbal.")
     ap.add_argument("search", nargs="*", help="words to match in title, description or venue")
     when = ap.add_mutually_exclusive_group()
     when.add_argument("--today", action="store_true", help="today only")

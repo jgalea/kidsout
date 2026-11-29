@@ -113,6 +113,8 @@ FEEDS = {
         "Instrutora com mais de 15 anos de experiência.</p> ]]>") + f"</description><pubDate>{RFC(4)} 00:00:00 +0000</pubDate></item>"
         "<item><title>Filme</title><link>http://www.cm-tvedras.pt/</link><guid>http://www.cm-tvedras.pt/agenda/detalhes/8</guid>"
         "<description>" + ESC("<p>Um ano na vida de uma família peculiar.</p>") + f"</description><pubDate>{RFC(4)} 00:00:00 +0000</pubDate></item>"
+        "<item><title>O Rei Manda</title><link>http://www.cm-tvedras.pt/</link><guid>http://www.cm-tvedras.pt/agenda/detalhes/7</guid>"
+        "<description>" + ESC("<p>Brincadeira livre.</p>") + f"</description><pubDate>{RFC(2)} 00:00:00 +0000</pubDate></item>"
         "</channel></rss>",
 }
 ALMADA_ITEM = ("<rss><channel><item><title>Sábados em Família</title><link>http://www.cm-almada.pt/sabados</link>"
@@ -125,6 +127,49 @@ FEEDS.update({
     "https://www.cm-almada.pt/sabados": f"<html><main><div>Gratuito</div><div>{EN(-300)} 00:00 a {EN(60)} 00:00</div>"
         '<div class="field field--name-field-location field__item">Solar dos Zagallos</div>'
         "<p>Todos os sábados, oficinas para famílias com crianças dos 4 aos 12 anos. Gratuito.</p></main></html>",
+})
+
+
+def wm_page(start, end, horario="", local="", preco="", dest=""):
+    lab = lambda k, v: f"<p><strong>{k}:</strong> {v}</p>" if v else ""
+    return (f"<html><body><div>{lab('Horário', horario)}{lab('Local', local)}{lab('Preço', preco)}{lab('Destinatários', dest)}"
+            f'<p>Partilhar</p><div class="addtocalendar"><var class="atc_event"><var class="atc_date_start">{start} 00:00:00</var>'
+            f'<var class="atc_date_end">{end} 00:00:00</var></var></div></div></body></html>')
+
+
+PT_MONTHS_FULL = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+                  "novembro", "dezembro"]
+PTF = lambda n: (lambda d: f"{d.day} de {PT_MONTHS_FULL[d.month - 1]} de {d.year}")(TODAY + dt.timedelta(days=n))
+
+
+def tv_page(date, label="", local="Biblioteca Exemplo", dest=""):
+    return (f'<html><body><h2 class="h2">Evento</h2><p class="articles-date">{date}</p><span class="label">{label}</span>'
+            f'<p class="agenda-detalhe-def"><span class="agenda-label">Local:</span> {local}<br /></p>'
+            f'<p>Destinatários: {dest}</p><p><em>Esta atividade integra o programa</em></p></body></html>')
+
+
+FEEDS.update({
+    WM + "oficina": wm_page(D(1), D(1), local="Biblioteca Municipal de Sesimbra"),
+    "https://www.cm-palmela.pt/evento/natal": wm_page(D(-3), D(20), horario="Sábados e domingos, 10h às 18h", local="Largo da Vila"),
+    "https://www.cm-mafra.pt/pages/1148?event_id=1": wm_page(D(3), D(3), horario="15h30", local="Biblioteca de Mafra",
+                                                           preco="Bilhetes: 3€"),
+    "https://www.cm-odivelas.pt/agenda/x": wm_page(D(3), D(3)),
+    "https://www.cm-tvedras.pt/agenda/detalhes/9": tv_page(f"{PTF(4)} | quarta | 11h00 às 11h45", local="Biblioteca de Torres Vedras",
+                                                           dest="bebés dos 4 aos 24 meses / Famílias"),
+    "https://www.cm-tvedras.pt/agenda/detalhes/8": tv_page(f"{PTF(4)} | quarta | 21h30", local="Cineteatro"),
+    "https://www.cm-tvedras.pt/agenda/detalhes/7": tv_page(f"{PTF(2)} | sexta | 17h30 às 19h30", label="Evento infantojuvenil",
+                                                           local="Praça 25 de Abril"),
+    "https://visitsetubal.com/wp-json/wp/v2/mec-events?per_page=40&orderby=modified&order=desc&_fields=id,link,title": json.dumps([
+        {"id": 11, "link": "https://visitsetubal.com/events/caca/", "title": {"rendered": "Caça às prendas"}},
+        {"id": 12, "link": "https://visitsetubal.com/events/cinema/", "title": {"rendered": "Cinema francês"}},
+        {"id": 13, "link": "https://evil.example/events/x/", "title": {"rendered": "Fora do site"}}]),
+    "https://visitsetubal.com/events/caca/": '<script type="application/ld+json">' + json.dumps({
+        "@type": "Event", "name": "Caça às prendas do Pai Natal", "startDate": f"{D(2)}T09:00:00+00:00",
+        "endDate": f"{D(2)}T12:30:00+00:00", "location": {"@type": "Place", "name": "Moinho de Maré"},
+        "offers": {"price": "0"}, "description": "Dirigida a famílias com crianças."}) + "</script>",
+    "https://visitsetubal.com/events/cinema/": '<script type="application/ld+json">' + json.dumps({
+        "@type": "Event", "name": "Cinema francês", "startDate": f"{D(2)}T21:00:00+00:00",
+        "description": "Ciclo de cinema."}) + "</script>",
 })
 
 
@@ -230,6 +275,15 @@ class Parsing(unittest.TestCase):
         self.assertTrue(k.kid_match("Filme M/6", ""))
         self.assertFalse(k.kid_match("Filme M/16", "Um futuro para as crianças."))
 
+    def test_tv_dates_cross_new_year(self):
+        d = k.tv_detail('<p class="articles-date">28 de dezembro de 2026 a 4 de janeiro | 10h00</p>')
+        self.assertEqual((d["start"], d["end"]), ("2026-12-28", "2027-01-04"))
+
+    def test_jsonld_times_without_seconds(self):
+        page = '<script type="application/ld+json">{"@type": ["Event"], "name": "X", "startDate": "2026-06-15T09:00+01:00", "endDate": "2026-06-15T12:30+01:00"}</script>'
+        e = k.jsonld_events(page)[0]
+        self.assertEqual((e["start"].isoformat(), e["times"]), ("2026-06-15", "09:00–12:30"))
+
     def test_safe_strips_terminal_escapes(self):
         self.assertNotIn("\x1b", k.safe("ok\x1b]0;title\x07\x1b[31m"))
 
@@ -284,10 +338,34 @@ class CouncilFeeds(unittest.TestCase):
         o = ev["Oficina do mar"]
         self.assertEqual((o["area"], o["dates"], o["times"], o["age_min"], o["age_max"], o["price"]),
                          ("Sesimbra", [D(1)], "15:00", 4, 10, "free"))
-        self.assertEqual(ev["Natal na vila"]["times"], "10h00-18h00")
+        self.assertEqual(ev["Natal na vila"]["times"], "Sábados e domingos, 10h às 18h")
         self.assertEqual((ev["Atelier para famílias"]["price"], ev["Atelier para famílias"]["price_min"]), ("€3", 3.0))
         b = ev["Baby Signs"]
-        self.assertEqual((b["age_min"], b["age_max"], b["url"]), (0, 3, "https://www.cm-tvedras.pt/agenda/detalhes/9"))
+        self.assertEqual((b["age_min"], b["age_max"], b["url"]), (0, 2, "https://www.cm-tvedras.pt/agenda/detalhes/9"))
+
+    def test_detail_pages(self):
+        ev = run("--days", "21")
+        n = ev["Natal na vila"]
+        self.assertFalse(n["dates_exact"])
+        self.assertTrue(len(n["dates"]) >= 4 and all(dt.date.fromisoformat(d).weekday() in (5, 6) for d in n["dates"]))
+        self.assertEqual((n["venue"], n["first"]), ("Largo da Vila", D(-3)))
+        a = ev["Atelier para famílias"]
+        self.assertEqual((a["times"], a["venue"], a["price"]), ("15h30", "Biblioteca de Mafra", "€3"))
+        self.assertEqual(ev["Oficina do mar"]["venue"], "Biblioteca Municipal de Sesimbra")
+
+    def test_torres_vedras_label_and_dates(self):
+        ev = run("--days", "7", "--area", "torres vedras")
+        self.assertIn("O Rei Manda", ev, "kept by the Evento infantojuvenil label alone")
+        self.assertEqual((ev["O Rei Manda"]["dates"], ev["O Rei Manda"]["times"]), ([D(2)], "17h30 às 19h30"))
+        b = ev["Baby Signs"]
+        self.assertEqual((b["venue"], b["age_min"], b["age_max"], b["times"]), ("Biblioteca de Torres Vedras", 0, 2, "11h00 às 11h45"))
+        self.assertNotIn("Filme", ev)
+
+    def test_setubal(self):
+        ev = run("--days", "7", "--area", "setubal")
+        self.assertEqual(set(ev), {"Caça às prendas do Pai Natal"})
+        c = ev["Caça às prendas do Pai Natal"]
+        self.assertEqual((c["times"], c["venue"], c["price"], c["dates"]), ("09:00–12:30", "Moinho de Maré", "free", [D(2)]))
 
     def test_almada_detail_dates(self):
         ev = run("--days", "14", "--area", "almada")
