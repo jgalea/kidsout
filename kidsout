@@ -37,7 +37,7 @@ WMO = [(0, "clear"), (3, "cloudy"), (48, "fog"), (57, "drizzle"), (67, "rain"), 
 
 
 def die(msg, code=1):
-    print(f"kidsout: {msg}", file=sys.stderr)
+    print(safe(f"kidsout: {msg}"), file=sys.stderr)
     sys.exit(code)
 
 
@@ -204,7 +204,7 @@ def agenda_lx(frm, to, refresh):
             return cached(f"agendalx/{e['id']}.json", EVENT_TTL, lambda: clean(
                 (re.search(r"(?s)<article\b.*?</article>", get(e["link"])) or [""])[0], 6000), refresh)
         except Exception as ex:
-            print(f"kidsout: skipped page {e['link']}: {ex}", file=sys.stderr)
+            print(safe(f"kidsout: skipped page {e['link']}: {ex}"), file=sys.stderr)
             return ""
 
     picked = []
@@ -310,7 +310,7 @@ def cascais(frm, to, refresh):
         try:
             return cached(f"cascais/{ev_id}.json", EVENT_TTL, lambda: cascais_parse(get(url), url, ev_id), refresh)
         except Exception as ex:
-            print(f"kidsout: skipped {url}: {ex}", file=sys.stderr)
+            print(safe(f"kidsout: skipped {url}: {ex}"), file=sys.stderr)
             return None
 
     with ThreadPoolExecutor(6) as pool:
@@ -482,7 +482,7 @@ def feed_source(area, url, tag=None, key=None, detail=wm_detail, detail_all=Fals
                 return cached(f"{key}/{hashlib.sha1(link.encode()).hexdigest()[:16]}.json", EVENT_TTL,
                               lambda: detail(get(link)), refresh)
             except Exception as ex:
-                print(f"kidsout: skipped {link}: {ex}", file=sys.stderr)
+                print(safe(f"kidsout: skipped {link}: {ex}"), file=sys.stderr)
                 return None
 
         with ThreadPoolExecutor(6) as pool:
@@ -549,7 +549,7 @@ def almada(frm, to, refresh):
         try:
             return cached(f"almada/{slug}.json", EVENT_TTL, lambda: almada_parse(get(link)), refresh)
         except Exception as ex:
-            print(f"kidsout: skipped {link}: {ex}", file=sys.stderr)
+            print(safe(f"kidsout: skipped {link}: {ex}"), file=sys.stderr)
             return None
 
     with ThreadPoolExecutor(6) as pool:
@@ -694,7 +694,7 @@ def setubal(frm, to, refresh):
             return cached(f"setubal/{e['id']}.json", EVENT_TTL, lambda: [
                 {**n, "start": n["start"].isoformat(), "end": n["end"].isoformat()} for n in jsonld_events(get(e["link"]))], refresh)
         except Exception as ex:
-            print(f"kidsout: skipped {e.get('link')}: {ex}", file=sys.stderr)
+            print(safe(f"kidsout: skipped {e.get('link')}: {ex}"), file=sys.stderr)
             return []
 
     with ThreadPoolExecutor(2) as pool:
@@ -860,7 +860,7 @@ def main():
         try:
             return key, fetch(frm, to, args.refresh)
         except Exception as ex:
-            print(f"kidsout: {key} failed: {ex}", file=sys.stderr)
+            print(safe(f"kidsout: {key} failed: {ex}"), file=sys.stderr)
             return key, None
 
     with ThreadPoolExecutor(6) as pool:
@@ -875,7 +875,7 @@ def main():
         try:
             weather = forecast({e["area"] for e in events if e["area"] in AREAS}, args.refresh)
         except Exception as ex:
-            print(f"kidsout: forecast failed: {ex}", file=sys.stderr)
+            print(safe(f"kidsout: forecast failed: {ex}"), file=sys.stderr)
     out = []
     for e in events:
         if (e["schools_only"] or e["groups_only"]) and not args.schools:
