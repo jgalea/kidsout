@@ -32,6 +32,7 @@ kidsout --weekend --age 5,7      this weekend, for a 5 and a 7 year old
 kidsout --today --area cascais   today in Cascais
 kidsout --days 30 --free natal   free Christmas events in the next month
 kidsout --weekend --max-price 10 under €10 this weekend
+kidsout --weekend --skip-rain    this weekend, outdoor plans only on dry days
 kidsout --from 2026-12-19 --to 2026-12-24 --no-ongoing
 ```
 
@@ -44,6 +45,9 @@ kidsout --from 2026-12-19 --to 2026-12-24 --no-ongoing
 | `--free` | free events only |
 | `--max-price EUR` | cheapest listed ticket at or under this many euros |
 | `--strict-price` | drop events that don't state a price |
+| `--indoor`, `--outdoor` | drop events known to be the other kind |
+| `--forecast` | add the daily forecast for each event's area |
+| `--skip-rain` | drop outdoor events on days with rain forecast |
 | `--no-ongoing` | hide exhibitions and shows that run for over a month |
 | `--schools` | include sessions only for school or organised groups |
 | `--sold-out` | include events marked sold out |
@@ -86,6 +90,6 @@ Listings are cached for 6 hours and event pages for 24 in `~/.cache/kidsout` (`K
   "lang": "pt"}]}
 ```
 
-`dates` are the days the event runs inside the window. When `dates_exact` is `false` they're worked out from the opening days in the listing, so the event page has the final word. `price` is `"free"`, a euro amount or range, or the listing's own wording; `price_min` and `price_max` are the same in euros (`0` when free, `null` when the listing gives none). `failed_sources` names any source that couldn't be reached on this run.
+`dates` are the days the event runs inside the window. When `dates_exact` is `false` they're worked out from the opening days in the listing, so the event page has the final word. `price` is `"free"`, a euro amount or range, or the listing's own wording; `price_min` and `price_max` are the same in euros (`0` when free, `null` when the listing gives none). `setting` is `"indoor"`, `"outdoor"` or `null`, read from the venue and description. With `--forecast` each event gets `weather`, keyed by date, with `summary`, `rain_prob`, `rain_mm` and `temp_max` from [Open-Meteo](https://open-meteo.com), up to 16 days ahead. `--skip-rain` counts a day as wet at a 50% chance of rain or 1 mm forecast. `failed_sources` names any source that couldn't be reached on this run.
 
 Unofficial, read-only, and not connected to Lisbon or Cascais councils.

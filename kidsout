@@ -23,6 +23,13 @@ PT_MONTHS = {m: i + 1 for i, m in enumerate(
 PT_DAYS = {"segunda": 0, "terca": 1, "quarta": 2, "quinta": 3, "sexta": 4, "sabado": 5, "domingo": 6}
 WEEKDAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 KIDS_AUDIENCE = {"criancas", "familias", "bebes", "jovens"}
+AREAS = {"Lisboa": (38.7223, -9.1393), "Cascais": (38.6979, -9.4215)}
+INDOOR = (r"museu|teatro|auditorio|biblioteca|pavilhao|cinema|cinemateca|centro cultural|centro de ciencia|ciencia viva|"
+          r"\bsala\b|galeria|gallery|casa-museu|palacio|igreja|mosteiro|convento|aquario|oceanario|planetario|fundacao|academia|"
+          r"cineteatro|culturgest|lu\.ca|boutique da cultura|forum|atelier|estudio|borboletario|cordoaria|arquivo|coliseu")
+OUTDOOR = (r"jardim|parque|praia|ao ar livre|trilho|passeio|percurso|caminhada|mata\b|serra\b|miradouro|\blargo\b|"
+           r"praca\b|estadio|quinta\b|herdade|campo base|pedra amarela|avenida|\bruas?\b")
+WMO = [(0, "clear"), (3, "cloudy"), (48, "fog"), (57, "drizzle"), (67, "rain"), (77, "snow"), (82, "showers"), (99, "storms")]
 
 
 def die(msg, code=1):
@@ -95,6 +102,41 @@ def price_range(price):
     found = re.findall(rf"{n}\s*(?:€|euros?\b)|€\s*{n}", price or "", re.I)
     nums = sorted(float((a or b).replace(",", ".")) for a, b in found)
     return (nums[0], nums[-1]) if nums else (None, None)
+
+
+def setting_of(e):
+    venue = fold(e.get("venue") or "")
+    if re.search(INDOOR, venue):
+        return "indoor"
+    if re.search(OUTDOOR, venue):
+        return "outdoor"
+    text = fold(f"{e.get('title') or ''} {e.get('description') or ''}")
+    if re.search(r"ao ar livre|outdoor", text):
+        return "outdoor"
+    if re.search(INDOOR, text[:200]):
+        return "indoor"
+    return None
+
+
+def forecast(areas, refresh):
+    names = sorted(areas)
+    url = ("https://api.open-meteo.com/v1/forecast?latitude=" + ",".join(str(AREAS[a][0]) for a in names) +
+           "&longitude=" + ",".join(str(AREAS[a][1]) for a in names) +
+           "&daily=weather_code,precipitation_sum,precipitation_probability_max,temperature_2m_max"
+           "&timezone=Europe%2FLisbon&forecast_days=16")
+    data = cached(f"forecast-{'-'.join(names)}.json", 3600, lambda: json.loads(get(url)), refresh)
+    out = {}
+    for name, loc in zip(names, data if isinstance(data, list) else [data]):
+        d = loc["daily"]
+        out[name] = {day: {"summary": next((s for c, s in WMO if code is not None and code <= c), None),
+                           "rain_prob": prob, "rain_mm": mm, "temp_max": t}
+                     for day, code, mm, prob, t in zip(d["time"], d["weather_code"], d["precipitation_sum"],
+                                                       d["precipitation_probability_max"], d["temperature_2m_max"])}
+    return out
+
+
+def wet(w):
+    return bool(w) and ((w["rain_prob"] or 0) >= 50 or (w["rain_mm"] or 0) >= 1)
 
 
 def overlap_dates(start, end, frm, to, weekdays=None):
@@ -358,8 +400,10 @@ def print_text(events, frm, to):
     print(f"{len(events)} events, {span}\n")
 
     def line(e, when):
+        w = (e.get("weather") or {}).get(e["dates"][0])
+        wtxt = w and f"{w['summary']}, rain {w['rain_prob']}%, {w['temp_max']:.0f}°"
         bits = [b for b in (e["area"] + (f" · {e['venue']}" if e["venue"] else ""), age_label(e) and f"ages {age_label(e)}",
-                            e["price"]) if b]
+                            e["price"], e.get("setting"), wtxt) if b]
         print(f"  {when:<14} {safe(e['title'])}")
         print(f"  {'':<14} {safe(' · '.join(bits))}")
         note = "" if e["dates_exact"] else "check days on the page"
@@ -391,6 +435,10 @@ def main():
     ap.add_argument("--free", action="store_true", help="free events only")
     ap.add_argument("--max-price", type=float, metavar="EUR", help="cheapest ticket at or under this many euros")
     ap.add_argument("--strict-price", action="store_true", help="drop events that don't state a price")
+    ap.add_argument("--indoor", action="store_true", help="drop events known to be outdoors")
+    ap.add_argument("--outdoor", action="store_true", help="drop events known to be indoors")
+    ap.add_argument("--forecast", action="store_true", help="add the daily forecast for each event's area and dates")
+    ap.add_argument("--skip-rain", action="store_true", help="drop outdoor events on days with rain forecast (implies --forecast)")
     ap.add_argument("--no-ongoing", action="store_true", help="hide long-running exhibitions and shows")
     ap.add_argument("--schools", action="store_true", help="include sessions only for school or organised groups")
     ap.add_argument("--sold-out", action="store_true", help="include events marked sold out")
@@ -419,6 +467,12 @@ def main():
             failed.append(key)
             print(f"kidsout: {key} failed: {ex}", file=sys.stderr)
 
+    weather = {}
+    if args.forecast or args.skip_rain:
+        try:
+            weather = forecast({e["area"] for e in events if e["area"] in AREAS}, args.refresh)
+        except Exception as ex:
+            print(f"kidsout: forecast failed: {ex}", file=sys.stderr)
     out = []
     for e in events:
         if (e["schools_only"] or e["groups_only"]) and not args.schools:
@@ -441,6 +495,16 @@ def main():
         hay = fold(f"{e['title']} {e['subtitle'] or ''} {e['description'] or ''} {e['venue'] or ''} {e['category'] or ''}")
         if query and not all(q in hay for q in query):
             continue
+        e["setting"] = setting_of(e)
+        if (args.indoor and e["setting"] == "outdoor") or (args.outdoor and e["setting"] == "indoor"):
+            continue
+        if weather:
+            days = weather.get(e["area"], {})
+            if args.skip_rain and e["setting"] == "outdoor":
+                e["dates"] = [d for d in e["dates"] if not wet(days.get(d))]
+                if not e["dates"]:
+                    continue
+            e["weather"] = {d: days[d] for d in e["dates"] if d in days}
         run_days = (dt.date.fromisoformat(e["last"]) - dt.date.fromisoformat(e["first"])).days
         e["ongoing"] = run_days > 30
         if args.no_ongoing and e["ongoing"]:
