@@ -92,4 +92,12 @@ Listings are cached for 6 hours and event pages for 24 in `~/.cache/kidsout` (`K
 
 `dates` are the days the event runs inside the window. When `dates_exact` is `false` they're worked out from the opening days in the listing, so the event page has the final word. `price` is `"free"`, a euro amount or range, or the listing's own wording; `price_min` and `price_max` are the same in euros (`0` when free, `null` when the listing gives none). `setting` is `"indoor"`, `"outdoor"` or `null`, read from the venue and description. With `--forecast` each event gets `weather`, keyed by date, with `summary`, `rain_prob`, `rain_mm` and `temp_max` from [Open-Meteo](https://open-meteo.com), up to 16 days ahead. `--skip-rain` counts a day as wet at a 50% chance of rain or 1 mm forecast. `failed_sources` names any source that couldn't be reached on this run.
 
+## Tests
+
+```
+python3 -m unittest discover -s tests
+```
+
+The tests run against small sample pages shaped like each source's markup, with the network switched off.
+
 Unofficial, read-only, and not connected to Lisbon or Cascais councils.
