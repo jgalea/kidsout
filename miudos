@@ -143,6 +143,8 @@ def agenda_lx(frm, to, refresh):
         return out
 
     def page_text(e):
+        if not str(e["link"]).startswith("https://www.agendalx.pt/"):
+            return ""
         try:
             return cached(f"agendalx/{e['id']}.json", EVENT_TTL, lambda: clean(
                 (re.search(r"(?s)<article\b.*?</article>", get(e["link"])) or [""])[0], 6000), refresh)
@@ -152,6 +154,8 @@ def agenda_lx(frm, to, refresh):
 
     picked = []
     for e in cached("agendalx.json", LIST_TTL, fetch, refresh):
+        if not re.fullmatch(r"\d+", str(e.get("id"))):
+            continue
         aud_raw = list((e.get("target_audience") or {}).values()) if isinstance(e.get("target_audience"), dict) else []
         tag_raw = list((e.get("tags_name_list") or {}).values()) if isinstance(e.get("tags_name_list"), dict) else []
         audience = sorted({fold(a["name"]) for a in aud_raw + tag_raw if fold(a["name"]) in KIDS_AUDIENCE | {"escolas"}})
@@ -334,6 +338,10 @@ def age_label(e):
     return f"{lo or 0}–{hi}"
 
 
+def safe(s):
+    return "".join(c for c in str(s) if unicodedata.category(c)[0] != "C")
+
+
 def print_text(events, frm, to):
     dated = [e for e in events if not e["ongoing"]]
     ongoing = [e for e in events if e["ongoing"]]
@@ -343,12 +351,12 @@ def print_text(events, frm, to):
     def line(e, when):
         bits = [b for b in (e["area"] + (f" · {e['venue']}" if e["venue"] else ""), age_label(e) and f"ages {age_label(e)}",
                             e["price"]) if b]
-        print(f"  {when:<14} {e['title']}")
-        print(f"  {'':<14} {' · '.join(bits)}")
+        print(f"  {when:<14} {safe(e['title'])}")
+        print(f"  {'':<14} {safe(' · '.join(bits))}")
         note = "" if e["dates_exact"] else "check days on the page"
         if e["times"] or note:
-            print(f"  {'':<14} {' · '.join(b for b in ((e['times'] or '')[:110], note) if b)}")
-        print(f"  {'':<14} {e['url']}\n")
+            print(f"  {'':<14} {safe(' · '.join(b for b in ((e['times'] or '')[:110], note) if b))}")
+        print(f"  {'':<14} {safe(e['url'])}\n")
 
     for e in dated:
         when = fmt_date(e["dates"][0]) + (f" +{len(e['dates']) - 1}" if len(e["dates"]) > 1 else "")
