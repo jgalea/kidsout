@@ -77,7 +77,80 @@ CAS = {
 }
 
 
+RFC = lambda n: (TODAY + dt.timedelta(days=n)).strftime("%a, %d %b %Y")
+ESC = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def rss(*items):
+    out = []
+    for title, link, desc, day, hhmm, cats in items:
+        cat = "".join(f"<category>{c}</category>" for c in cats)
+        out.append(f"<item><title>{title}</title><link>{link}</link><guid>{link}</guid>"
+                   f"<description>{ESC(ESC(desc))}</description><pubDate>{RFC(day)} {hhmm}:00 +0000</pubDate>{cat}</item>")
+    return f"<rss><channel>{''.join(out)}</channel></rss>"
+
+
+WM = "https://www.sesimbra.pt/agenda-online/evento/"
+FEEDS = {
+    "https://www.sesimbra.pt/pages/agenda-online.rss": rss(
+        ("Oficina do mar", WM + "oficina", "<p>Destinatários: crianças dos 4 aos 10 anos. Entrada livre.</p>", 1, "15:00", ["Evento", "AR|Infantil"]),
+        ("Concerto de jazz", WM + "jazz", "<p>Bilhetes 10€.</p>", 1, "21:00", ["Evento"]),
+    ),
+    "https://www.cm-palmela.pt/pages/2943.rss": rss(
+        ("Humor para adultos", "https://www.cm-palmela.pt/evento/humor", "<p>M/16. Um futuro para as crianças.</p>", 2, "00:00", ["Evento"]),
+        ("Fins de semana gastronómicos", "https://www.cm-palmela.pt/evento/gastro", "<p>Peras bêbedas. 25 EUR</p>", 2, "00:00", ["Evento"]),
+        ("Natal na vila", "https://www.cm-palmela.pt/evento/natal", "<p>Casa do Pai Natal. 6 de dezembro | 10h00-18h00</p>", 2, "00:00", ["Evento"]),
+    ),
+    "https://www.cm-mafra.pt/pages/322.rss": rss(
+        ("Atelier para famílias", "https://www.cm-mafra.pt/pages/1148?event_id=1", "<p>Valor: 3 EUR</p>", 3, "00:00", ["Oficina"]),
+    ),
+    "https://www.cm-odivelas.pt/pages/322.rss": rss(
+        ("Sessão para escolas", "https://www.cm-odivelas.pt/agenda/x", "<p>Hora do conto.</p>", 3, "10:30", ["Eventos para Escolas"]),
+    ),
+    "https://www.cm-obidos.pt/pages/viver%2Fprogramacao-eventos.rss": rss(),
+    "https://www.cm-tvedras.pt/rss/agenda/": "<rss><channel><item><title>Baby Signs</title><link>http://www.cm-tvedras.pt/</link>"
+        "<guid>http://www.cm-tvedras.pt/agenda/detalhes/9</guid><description>" + ESC("<![CDATA[ <p>Para pais e filhos. "
+        "Instrutora com mais de 15 anos de experiência.</p> ]]>") + f"</description><pubDate>{RFC(4)} 00:00:00 +0000</pubDate></item>"
+        "<item><title>Filme</title><link>http://www.cm-tvedras.pt/</link><guid>http://www.cm-tvedras.pt/agenda/detalhes/8</guid>"
+        "<description>" + ESC("<p>Um ano na vida de uma família peculiar.</p>") + f"</description><pubDate>{RFC(4)} 00:00:00 +0000</pubDate></item>"
+        "</channel></rss>",
+}
+ALMADA_ITEM = ("<rss><channel><item><title>Sábados em Família</title><link>http://www.cm-almada.pt/sabados</link>"
+               "<description>Todos os sábados | Solar</description><pubDate>01-01-2026</pubDate></item></channel></rss>")
+EN = lambda n: (TODAY + dt.timedelta(days=n)).strftime("%-d %B %Y")
+FEEDS.update({
+    "https://www.cm-almada.pt/feeds/eventos.xml?public_target=10389": ALMADA_ITEM,
+    "https://www.cm-almada.pt/feeds/eventos.xml?field_category_target_id=10207": ALMADA_ITEM,
+    "https://www.cm-almada.pt/feeds/eventos.xml?field_category_target_id=10958": "<rss><channel></channel></rss>",
+    "https://www.cm-almada.pt/sabados": f"<html><main><div>Gratuito</div><div>{EN(-300)} 00:00 a {EN(60)} 00:00</div>"
+        '<div class="field field--name-field-location field__item">Solar dos Zagallos</div>'
+        "<p>Todos os sábados, oficinas para famílias com crianças dos 4 aos 12 anos. Gratuito.</p></main></html>",
+})
+
+
+def ic_block(path, title, desc, start=None, end=None):
+    when = (f'<span class="ic-period-startdate">{start}</span><span class="ic-period-enddate">{end}</span>' if start else "")
+    return (f'<div class="ic-list-event ic-clearfix"><a href="{path}"></a><div class="ic-content"><h2><a href="{path}">{title}</a></h2>'
+            f'<div class="nextdate">{when}</div><div class="place ic-place">Sintra</div>'
+            f'<div class="descshort ic-descshort"><i>{desc}</i></div></div></div>')
+
+
+SIN = "https://agendaculturaldesintra.pt/agenda/"
+FEEDS.update({
+    SIN + "infantojuvenil": ic_block("/agenda/infantojuvenil/visita", "Visita para famílias", "No museu.", D(-3), D(10)),
+    SIN + "festas-e-romarias": ic_block("/agenda/festas-e-romarias/magica", "Sintra Mágica traz o Natal", "Concertos.", D(-2), D(35))
+        + ic_block(f"/agenda/festas-e-romarias/feira/{D(3)}-08-00", "Feira de Artesanato", "Artesãos."),
+    SIN + "bibliotecas": "", SIN + "teatro": "",
+    "https://obidosvilanatal.pt/": '<script type="application/ld+json">' + json.dumps({"@graph": [
+        {"@type": "Place", "@id": "#venue", "name": "Cerca do Castelo de Óbidos"},
+        {"@type": "Festival", "name": "Óbidos Vila Natal", "startDate": D(-2), "endDate": D(35), "location": {"@id": "#venue"},
+         "offers": {"@type": "AggregateOffer", "lowPrice": 4, "highPrice": 48}, "url": "https://obidosvilanatal.pt/"}]}) + "</script>",
+})
+
+
 def fake_get(url, timeout=30, tries=3):
+    if url in FEEDS:
+        return FEEDS[url]
     if url.startswith("https://www.agendalx.pt/wp-json/agendalx/v1/events"):
         page = int(url.rsplit("page=", 1)[1])
         return json.dumps(ALX if page == 1 else [])
@@ -105,7 +178,9 @@ def run(*args, wet=False):
             k.main()
     finally:
         k.get, k.forecast = orig_get, orig_fc
-    return {e["title"]: e for e in json.loads(buf.getvalue())["events"]}
+    data = json.loads(buf.getvalue())
+    assert data["failed_sources"] == [], data["failed_sources"]
+    return {e["title"]: e for e in data["events"]}
 
 
 class Parsing(unittest.TestCase):
@@ -116,6 +191,7 @@ class Parsing(unittest.TestCase):
             "Maiores de 3 anos": (3, None), "crianças até aos 5 anos": (None, 5),
             "mais de 12 milhões de peças": (None, None), "das 10h às 11h e das 14h": (None, None),
             "Branca de Neve está prestes a fazer 18 anos": (None, None),
+            "para crianças com mais de 6 anos": (6, None), "mais de 15 anos de experiência": (None, None),
         }
         for text, want in cases.items():
             self.assertEqual(k.ages_from(text), want, text)
@@ -146,6 +222,13 @@ class Parsing(unittest.TestCase):
         self.assertEqual(k.setting_of({"venue": "Jardim dos Passarinhos"}), "outdoor")
         self.assertEqual(k.setting_of({"venue": "Mercado da Vila", "title": "Domingos", "description": "Insufláveis"}), None)
         self.assertEqual(k.setting_of({"venue": "Quinta X", "title": "Concerto"}), "outdoor")
+        self.assertIsNone(k.setting_of({"venue": None, "title": "Visita", "description": "crianças cerca dos 5 anos"}))
+
+    def test_kid_match(self):
+        self.assertFalse(k.kid_match("Jantar de ambiente familiar", ""))
+        self.assertTrue(k.kid_match("Atelier para famílias", ""))
+        self.assertTrue(k.kid_match("Filme M/6", ""))
+        self.assertFalse(k.kid_match("Filme M/16", "Um futuro para as crianças."))
 
     def test_safe_strips_terminal_escapes(self):
         self.assertNotIn("\x1b", k.safe("ok\x1b]0;title\x07\x1b[31m"))
@@ -182,6 +265,50 @@ class Sources(unittest.TestCase):
         ev = run("--days", "7", "--area", "cascais")
         self.assertNotIn("Oficina de borboletas", ev)
         self.assertNotIn("Missão Natal", ev)
+
+
+class CouncilFeeds(unittest.TestCase):
+    def test_tagged_and_keyword_selection(self):
+        ev = run("--days", "7")
+        self.assertIn("Oficina do mar", ev, "AR|Infantil tag")
+        self.assertNotIn("Concerto de jazz", ev)
+        self.assertNotIn("Humor para adultos", ev, "M/16 and a passing mention of children")
+        self.assertNotIn("Fins de semana gastronómicos", ev, "bêbedas is not bebés")
+        self.assertIn("Natal na vila", ev, "pai natal in the text")
+        self.assertIn("Atelier para famílias", ev, "família in the title")
+        self.assertNotIn("Sessão para escolas", ev, "school category hidden by default")
+        self.assertNotIn("Filme", ev, "uma família peculiar is not a family event")
+
+    def test_feed_fields(self):
+        ev = run("--days", "7")
+        o = ev["Oficina do mar"]
+        self.assertEqual((o["area"], o["dates"], o["times"], o["age_min"], o["age_max"], o["price"]),
+                         ("Sesimbra", [D(1)], "15:00", 4, 10, "free"))
+        self.assertEqual(ev["Natal na vila"]["times"], "10h00-18h00")
+        self.assertEqual((ev["Atelier para famílias"]["price"], ev["Atelier para famílias"]["price_min"]), ("€3", 3.0))
+        b = ev["Baby Signs"]
+        self.assertEqual((b["age_min"], b["age_max"], b["url"]), (0, 3, "https://www.cm-tvedras.pt/agenda/detalhes/9"))
+
+    def test_almada_detail_dates(self):
+        ev = run("--days", "14", "--area", "almada")
+        s = ev["Sábados em Família"]
+        self.assertTrue(s["dates"] and all(dt.date.fromisoformat(d).weekday() == 5 for d in s["dates"]))
+        self.assertEqual((s["venue"], s["price"], s["age_min"], s["age_max"]), ("Solar dos Zagallos", "free", 4, 12))
+
+    def test_sintra(self):
+        ev = run("--days", "7", "--area", "sintra")
+        self.assertEqual(set(ev), {"Visita para famílias", "Sintra Mágica traz o Natal"})
+        self.assertEqual(len(ev["Visita para famílias"]["dates"]), 7)
+
+    def test_obidos_vila_natal(self):
+        ev = run("--days", "7", "--area", "obidos")
+        v = ev["Óbidos Vila Natal"]
+        self.assertEqual((v["venue"], v["price"], v["price_min"], v["setting"], len(v["dates"])),
+                         ("Cerca do Castelo de Óbidos", "€4–€48", 4.0, "outdoor", 7))
+
+    def test_area_accepts_unaccented_and_spaces(self):
+        self.assertTrue(run("--days", "7", "--area", "Óbidos"))
+        self.assertTrue(run("--days", "7", "--area", "torres vedras"))
 
 
 class Filters(unittest.TestCase):

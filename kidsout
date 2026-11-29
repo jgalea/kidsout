@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import datetime as dt
+import hashlib
 import html
 import json
 import os
@@ -23,12 +24,15 @@ PT_MONTHS = {m: i + 1 for i, m in enumerate(
 PT_DAYS = {"segunda": 0, "terca": 1, "quarta": 2, "quinta": 3, "sexta": 4, "sabado": 5, "domingo": 6}
 WEEKDAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 KIDS_AUDIENCE = {"criancas", "familias", "bebes", "jovens"}
-AREAS = {"Lisboa": (38.7223, -9.1393), "Cascais": (38.6979, -9.4215)}
+AREAS = {"Lisboa": (38.7223, -9.1393), "Cascais": (38.6979, -9.4215), "Sintra": (38.8029, -9.3817),
+         "Mafra": (38.9369, -9.3277), "Odivelas": (38.7927, -9.1838), "Almada": (38.6790, -9.1569),
+         "Palmela": (38.5690, -8.9013), "Sesimbra": (38.4445, -9.1015), "Torres Vedras": (39.0911, -9.2586),
+         "Óbidos": (39.3606, -9.1571)}
 INDOOR = (r"museu|teatro|auditorio|biblioteca|pavilhao|cinema|cinemateca|centro cultural|centro de ciencia|ciencia viva|"
           r"\bsala\b|galeria|gallery|casa-museu|palacio|igreja|mosteiro|convento|aquario|oceanario|planetario|fundacao|academia|"
           r"cineteatro|culturgest|lu\.ca|boutique da cultura|forum|atelier|estudio|borboletario|cordoaria|arquivo|coliseu")
 OUTDOOR = (r"jardim|parque|praia|ao ar livre|trilho|passeio|percurso|caminhada|mata\b|serra\b|miradouro|\blargo\b|"
-           r"praca\b|estadio|quinta\b|herdade|campo base|pedra amarela|avenida|\bruas?\b")
+           r"praca\b|estadio|quinta\b|herdade|campo base|pedra amarela|avenida|\bruas?\b|castelo|cerca do castelo|muralha")
 WMO = [(0, "clear"), (3, "cloudy"), (48, "fog"), (57, "drizzle"), (67, "rain"), (77, "snow"), (82, "showers"), (99, "storms")]
 
 
@@ -82,7 +86,7 @@ def ages_from(text):
         if a <= b <= 18:
             lo.append(a)
             hi.append(b)
-    for a in re.findall(r"(?:a partir dos?|maiores de|mais de)\s*(\d{1,2})\s*anos|\bm/\s*(\d{1,2})\b", t):
+    for a in re.findall(r"(?:a partir dos?|maiores de|mais de)\s*(\d{1,2})\s*anos(?! de)|\bm/\s*(\d{1,2})\b", t):
         lo.append(int(a[0] or a[1]))
     for a in re.findall(r"ate aos\s*(\d{1,2})\s*anos", t):
         hi.append(int(a))
@@ -90,7 +94,7 @@ def ages_from(text):
 
 
 def baby_ages(title, audience, lo, hi):
-    if lo is None and hi is None and ("bebe" in fold(title) or audience == ["bebes"]):
+    if lo is None and hi is None and (re.search(r"bebe|\bbaby\b", fold(title)) or audience == ["bebes"]):
         return 0, 3
     return lo, hi
 
@@ -99,7 +103,7 @@ def price_range(price):
     if price == "free":
         return 0.0, 0.0
     n = r"(\d+(?:[.,]\d{1,2})?)"
-    found = re.findall(rf"{n}\s*(?:€|euros?\b)|€\s*{n}", price or "", re.I)
+    found = re.findall(rf"{n}\s*(?:€|euros?\b|eur\b)|€\s*{n}", price or "", re.I)
     nums = sorted(float((a or b).replace(",", ".")) for a, b in found)
     return (nums[0], nums[-1]) if nums else (None, None)
 
@@ -213,7 +217,7 @@ def agenda_lx(frm, to, refresh):
         plus = [int(m) for a in aud_raw for m in re.findall(r"^\+(\d+)$", a["name"])]
         desc = clean(" ".join(e.get("description") or []))
         title = clean(e["title"]["rendered"])
-        kid_text = re.search(r"crianc|famili|infantil|miud|bebe|para os mais pequenos|pais e filhos|\bm/\d", fold(f"{title} {e.get('subtitle') or ''} {desc}"))
+        kid_text = re.search(r"crianc|famili|infantil|miud|\bbebes?\b|para os mais pequenos|pais e filhos|\bm/\s*(?:[0-9]|10)\b", fold(f"{title} {e.get('subtitle') or ''} {desc}"))
         if not (set(audience) & KIDS_AUDIENCE or kid_text or (plus and min(plus) < 12)):
             continue
         dates = sorted({d for d in e.get("occurences") or [] if frm.isoformat() <= d <= to.isoformat()})
@@ -332,9 +336,269 @@ def cascais(frm, to, refresh):
     return events
 
 
+# ---- shared helpers for feed-based sources ----
+
+KID_TITLE = (r"crianc|familias?\b|infantil|infanto|miud|\bbebes?\b|\bbaby\b|pequenos|petiz|pequenada|"
+             r"hora do conto|pai natal|\bm/\s*(?:[0-9]|10)\b")
+KID_TEXT = (r"(?:em|para|toda a|com a|pais e) familias?\b|familias com|para os mais pequenos|pais e filhos|\bm/\s*(?:[0-9]|10)\b|"
+            r"hora do conto|\d+ aos \d+ anos|criancas (?:dos|entre|a partir|com idades|ate)|destina-se a criancas|"
+            r"teatro infantil|cinema infantil|(?:publico[- ]alvo|destinatarios):? (?:criancas|familias|infantil|bebes)|"
+            r"pai natal")
+
+
+def kid_match(title, text):
+    return bool(re.search(KID_TITLE, fold(title)) or re.search(KID_TEXT, fold(text)))
+EN_MONTHS = {m: i + 1 for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july",
+                                             "august", "september", "october", "november", "december"])}
+TIME_RE = r"\b\d{1,2}h(?:\d{2})?(?:\s*(?:-|–|às|a)\s*\d{1,2}h(?:\d{2})?)?"
+
+
+def event(**kw):
+    e = {"subtitle": None, "category": None, "audience": [], "schools_only": False, "groups_only": False,
+         "sold_out": False, "age_min": None, "age_max": None, "dates_exact": True, "times": None, "when": None,
+         "venue": None, "locality": None, "price": None, "price_note": None, "description": None, "image": None,
+         "lang": "pt"}
+    e.update(kw)
+    return e
+
+
+def text_price(text):
+    t = fold(text)
+    if re.search(r"gratuit|entrada livre|acesso livre|entrada gratis", t):
+        return "free"
+    lo, hi = price_range(text)
+    if lo is None:
+        return None
+    return f"€{lo:g}" if lo == hi else f"€{lo:g}–€{hi:g}"
+
+
+def dated(title, start, end, frm, to, weekdays=None):
+    if end < start:
+        start, end = end, start
+    if start == end:
+        return [start.isoformat()] if frm <= start <= to else []
+    return [d.isoformat() for d in overlap_dates(start, end, frm, to, weekdays)]
+
+
+def rss_items(xml):
+    items = []
+    for it in re.findall(r"(?s)<item>(.*?)</item>", xml):
+        field = lambda tag: (re.search(rf"(?s)<{tag}>(.*?)</{tag}>", it) or [None, ""])[1].strip()
+        body = html.unescape(re.sub(r"^<!\[CDATA\[|\]\]>$", "", field("description")))
+        body = re.sub(r"<!\[CDATA\[|\]\]>", " ", body)
+        img = re.search(r'<img[^>]+src="([^"]+)"', body)
+        items.append({"title": html.unescape(clean(re.sub(r"<!\[CDATA\[|\]\]>", "", field("title")))), "link": clean(field("link")),
+                      "guid": clean(field("guid")), "text": html.unescape(clean(body)), "pub": field("pubDate"),
+                      "cats": [html.unescape(clean(c)) for c in re.findall(r"(?s)<category>(.*?)</category>", it)],
+                      "image": img.group(1) if img else None})
+    return items
+
+
+def rss_start(pub):
+    m = re.search(r"(\d{1,2}) (\w{3}) (\d{4}) (\d{2}):(\d{2})", pub)
+    months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    if not m or m.group(2).lower() not in months:
+        return None, None
+    try:
+        day = dt.date(int(m.group(3)), months.index(m.group(2).lower()) + 1, int(m.group(1)))
+    except ValueError:
+        return None, None
+    hhmm = f"{m.group(4)}:{m.group(5)}"
+    return day, (None if hhmm == "00:00" else hhmm)
+
+
+def feed_source(area, url, tag=None, key=None):
+    def fetch(frm, to, refresh):
+        xml = cached(f"{key or fold(area)}.json", LIST_TTL, lambda: get(url), refresh)
+        events = []
+        for it in rss_items(xml):
+            blob = fold(f"{it['title']} {it['text']}")
+            if not ((tag and tag in it["cats"]) or kid_match(it["title"], it["text"])):
+                continue
+            start, hhmm = rss_start(it["pub"])
+            if not start or not frm <= start <= to:
+                continue
+            link = it["link"] if "/evento" in it["link"] or "/agenda/" in it["link"] else (it["guid"] or it["link"])
+            times = hhmm or (re.search(TIME_RE, it["text"]) or [None])[0]
+            age_min, age_max = baby_ages(it["title"], [], *ages_from(f"{it['title']} {it['text']}"))
+            events.append(event(
+                id=f"{key or fold(area)}-{re.sub(r'[^a-z0-9]+', '-', link.lower())[-60:]}", source=key or fold(area),
+                area=area, title=it["title"], category=", ".join(c for c in it["cats"] if not c.startswith("AR|")) or None,
+                audience=["criancas"] if tag and tag in it["cats"] else [],
+                schools_only=any(re.search(r"\bescolas\b|escolar", fold(c)) for c in it["cats"]), sold_out="esgotad" in blob,
+                age_min=age_min, age_max=age_max, dates=[start.isoformat()], first=start.isoformat(),
+                last=start.isoformat(), times=times, price=text_price(it["text"]),
+                description=clean(it["text"], 400) or None, url=link.replace("http://", "https://"),
+                image=it["image"]))
+        return events
+    return fetch
+
+
+# ---- Almada ----
+
+def almada_parse(page):
+    body = re.sub(r"(?is)<(script|style|svg|nav|header|footer)\b.*?</\1>", " ", page)
+    dates = set()
+    for d, m, y in re.findall(r"(\d{1,2}) ([A-Z][a-z]+) (\d{4}) \d{2}:\d{2}", clean(body)):
+        try:
+            dates.add(dt.date(int(y), EN_MONTHS[m.lower()], int(d)).isoformat())
+        except (KeyError, ValueError):
+            pass
+    dates = sorted(dates)
+    loc = re.search(r'(?s)field--name-field-location[^>]*>(.*?)</div>', body)
+    main = re.search(r"(?s)<main\b.*?</main>", body)
+    text = clean(main.group(0) if main else body)
+    image = re.search(r'<meta property="og:image" content="([^"]+)"', page)
+    return {"dates": dates[:1] + dates[-1:] if dates else [], "venue": clean(loc.group(1)) if loc else None, "text": text[:6000],
+            "image": image.group(1) if image else None}
+
+
+def almada(frm, to, refresh):
+    base = "https://www.cm-almada.pt/feeds/eventos.xml?"
+    items = {}
+    for q in ("public_target=10389", "field_category_target_id=10207", "field_category_target_id=10958"):
+        for it in rss_items(cached(f"almada-{q.split('=')[1]}.json", LIST_TTL, lambda: get(base + q), refresh)):
+            link = it["link"].replace("http://", "https://")
+            if link.startswith("https://www.cm-almada.pt/"):
+                items.setdefault(link, it)
+
+    def one(link):
+        slug = hashlib.sha1(link.encode()).hexdigest()[:16]
+        try:
+            return cached(f"almada/{slug}.json", EVENT_TTL, lambda: almada_parse(get(link)), refresh)
+        except Exception as ex:
+            print(f"kidsout: skipped {link}: {ex}", file=sys.stderr)
+            return None
+
+    with ThreadPoolExecutor(6) as pool:
+        details = list(pool.map(one, items))
+    events = []
+    for (link, it), d in zip(items.items(), details):
+        if not d or not d["dates"]:
+            continue
+        start = dt.date.fromisoformat(d["dates"][0])
+        end = dt.date.fromisoformat(d["dates"][-1])
+        text = d["text"]
+        days = dated(it["title"], start, end, frm, to, weekdays_from(text[:400]) if start != end else None)
+        if not days:
+            continue
+        age_min, age_max = baby_ages(it["title"], [], *ages_from(f"{it['title']} {text}"))
+        events.append(event(
+            id=f"almada-{link.rsplit('/', 1)[-1][:60]}", source="almada", area="Almada", title=it["title"],
+            audience=["familias"], age_min=age_min, age_max=age_max, dates=days, dates_exact=start == end,
+            first=start.isoformat(), last=end.isoformat(), times=(re.search(TIME_RE, it["text"]) or [None])[0],
+            venue=d["venue"], price=text_price(text), sold_out="esgotad" in fold(text),
+            description=clean(it["text"], 400) or None, url=link, image=d["image"]))
+    return events
+
+
+# ---- Sintra (iCagenda listing pages) ----
+
+def sintra(frm, to, refresh):
+    events, seen = [], set()
+    for cat, kids in (("infantojuvenil", True), ("festas-e-romarias", False), ("bibliotecas", False), ("teatro", False)):
+        page = cached(f"sintra-{cat}.json", LIST_TTL, lambda: get(f"https://agendaculturaldesintra.pt/agenda/{cat}"), refresh)
+        for b in re.split(r'<div class="ic-list-event', page)[1:]:
+            link = re.search(r'href="(/agenda/[^"?]+)', b)
+            title = re.search(r"(?s)<h2>\s*<a[^>]*>(.*?)</a>", b)
+            if not link or not title or link.group(1) in seen:
+                continue
+            seen.add(link.group(1))
+            title = clean(title.group(1))
+            desc = clean((re.search(r'(?s)class="descshort[^"]*">(.*?)</div>', b) or [None, ""])[1]).rstrip(" .")
+            if not kids and not (kid_match(title, desc) or "natal" in fold(title)):
+                continue
+            ps = re.search(r'ic-period-startdate">(\d{4}-\d{2}-\d{2})', b)
+            pe = re.search(r'ic-period-enddate">(\d{4}-\d{2}-\d{2})', b)
+            m = re.search(r"/(\d{4}-\d{2}-\d{2})-\d{2}-\d{2}$", link.group(1))
+            try:
+                if ps:
+                    start, end = dt.date.fromisoformat(ps.group(1)), dt.date.fromisoformat((pe or ps).group(1))
+                elif m:
+                    start = end = dt.date.fromisoformat(m.group(1))
+                else:
+                    continue
+            except ValueError:
+                continue
+            days = dated(title, start, end, frm, to)
+            if not days:
+                continue
+            t = clean((re.search(r'(?s)class="ic-time">(.*?)</div>', b) or [None, ""])[1]) or None
+            place = clean((re.search(r'(?s)class="place ic-place">(.*?)</div>', b) or [None, ""])[1]) or None
+            age_min, age_max = baby_ages(title, [], *ages_from(f"{title} {desc}"))
+            img = re.search(r"background-image: url\(([^)]+)\)", b)
+            events.append(event(
+                id=f"sintra-{link.group(1).rsplit('/', 1)[-1][:60]}", source="sintra", area="Sintra", title=title,
+                category=cat, audience=["criancas"] if kids else [], age_min=age_min, age_max=age_max, dates=days,
+                dates_exact=start == end, first=start.isoformat(), last=end.isoformat(), times=t, venue=place,
+                price=text_price(desc), description=desc or None, url="https://agendaculturaldesintra.pt" + link.group(1),
+                image=("https://agendaculturaldesintra.pt" + img.group(1)) if img and img.group(1).startswith("/") else None))
+    return events
+
+
+# ---- single-event sites with schema.org JSON-LD ----
+
+def jsonld_source(area, url, key):
+    def fetch(frm, to, refresh):
+        page = cached(f"{key}.json", LIST_TTL, lambda: get(url), refresh)
+        events = []
+        for raw in re.findall(r"(?s)<script[^>]*application/ld\+json[^>]*>(.*?)</script>", page):
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+            nodes = data.get("@graph", [data]) if isinstance(data, dict) else data
+            kind = lambda n: {str(t).rsplit("/", 1)[-1] for t in (n.get("@type") if isinstance(n.get("@type"), list) else [n.get("@type")])}
+            nodes = [n for n in nodes if isinstance(n, dict)]
+            places = {n.get("@id"): n for n in nodes if "Place" in kind(n)}
+            for n in nodes:
+                if not kind(n) & {"Event", "Festival", "ChildrensEvent"}:
+                    continue
+                try:
+                    start = dt.date.fromisoformat(str(n["startDate"])[:10])
+                    end = dt.date.fromisoformat(str(n.get("endDate") or n["startDate"])[:10])
+                except (KeyError, ValueError):
+                    continue
+                days = dated(n.get("name"), start, end, frm, to)
+                if not days:
+                    continue
+                loc = n.get("location") or {}
+                loc = places.get(loc.get("@id"), loc) if isinstance(loc, dict) else {}
+                offers = n.get("offers") or {}
+                offers = offers[0] if isinstance(offers, list) and offers else offers
+                offers = offers if isinstance(offers, dict) else {}
+                try:
+                    lo = float(offers.get("lowPrice", offers.get("price")))
+                    hi = float(offers.get("highPrice", offers.get("price", lo)))
+                except (TypeError, ValueError):
+                    lo = hi = None
+                price = ("free" if n.get("isAccessibleForFree") is True or lo == 0 else
+                         None if lo is None else f"€{lo:g}" if lo == hi else f"€{lo:g}–€{hi:g}")
+                image = n.get("image")
+                image = image[0] if isinstance(image, list) and image else image
+                image = image.get("url") if isinstance(image, dict) else image
+                events.append(event(
+                    id=f"{key}-{start.isoformat()}", source=key, area=area, title=clean(n.get("name")),
+                    audience=["familias"], dates=days, dates_exact=start == end, first=start.isoformat(),
+                    last=end.isoformat(), venue=clean(loc.get("name")) or None, price=price,
+                    description=clean(n.get("description"), 400) or None, url=n.get("url") or url,
+                    image=image if isinstance(image, str) else None))
+        return events
+    return fetch
+
+
 SOURCES = {
     "agendalx": ("Lisboa", "Agenda LX, Lisbon's city culture agenda", agenda_lx),
     "cascais360": ("Cascais", "Cascais 360, the Cascais council agenda (kids section)", cascais),
+    "sintra": ("Sintra", "Agenda Cultural de Sintra (kids, festivals, libraries, theatre)", sintra),
+    "mafra": ("Mafra", "Mafra council agenda, Ericeira included", feed_source("Mafra", "https://www.cm-mafra.pt/pages/322.rss")),
+    "odivelas": ("Odivelas", "Odivelas council agenda", feed_source("Odivelas", "https://www.cm-odivelas.pt/pages/322.rss")),
+    "almada": ("Almada", "Almada council agenda (families and children)", almada),
+    "palmela": ("Palmela", "Palmela council agenda", feed_source("Palmela", "https://www.cm-palmela.pt/pages/2943.rss", tag="AR|Infantil")),
+    "sesimbra": ("Sesimbra", "Sesimbra council agenda", feed_source("Sesimbra", "https://www.sesimbra.pt/pages/agenda-online.rss", tag="AR|Infantil")),
+    "torresvedras": ("Torres Vedras", "Torres Vedras council agenda", feed_source("Torres Vedras", "https://www.cm-tvedras.pt/rss/agenda/", key="torresvedras")),
+    "obidos": ("Óbidos", "Óbidos council agenda", feed_source("Óbidos", "https://www.cm-obidos.pt/pages/viver%2Fprogramacao-eventos.rss")),
+    "obidosvilanatal": ("Óbidos", "Óbidos Vila Natal, the Christmas village in the castle", jsonld_source("Óbidos", "https://obidosvilanatal.pt/", "obidosvilanatal")),
 }
 
 
@@ -421,7 +685,7 @@ def print_text(events, frm, to):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="kidsout", description="Kids' and family events around Lisbon and Cascais.")
+    ap = argparse.ArgumentParser(prog="kidsout", description="Kids' and family events around Lisbon, from Óbidos to Sesimbra.")
     ap.add_argument("search", nargs="*", help="words to match in title, description or venue")
     when = ap.add_mutually_exclusive_group()
     when.add_argument("--today", action="store_true", help="today only")
@@ -431,7 +695,7 @@ def main():
     ap.add_argument("--to", metavar="YYYY-MM-DD", help="end date")
     ap.add_argument("--age", action="append", metavar="N", help="child's age in years; repeat or comma-separate for several")
     ap.add_argument("--strict-age", action="store_true", help="drop events that don't state an age")
-    ap.add_argument("--area", action="append", choices=sorted({a.lower() for a, _, _ in SOURCES.values()}), help="limit to an area")
+    ap.add_argument("--area", action="append", type=fold, choices=sorted({fold(a) for a, _, _ in SOURCES.values()}), help="limit to an area")
     ap.add_argument("--free", action="store_true", help="free events only")
     ap.add_argument("--max-price", type=float, metavar="EUR", help="cheapest ticket at or under this many euros")
     ap.add_argument("--strict-price", action="store_true", help="drop events that don't state a price")
@@ -455,17 +719,25 @@ def main():
 
     frm, to = window(args)
     ages = parse_ages(args.age)
-    areas = {a.lower() for a in args.area or []}
+    areas = set(args.area or [])
     query = [fold(q) for q in args.search]
     events, failed = [], []
-    for key, (area, _, fetch) in SOURCES.items():
-        if areas and area.lower() not in areas:
-            continue
+    picked = [(key, fetch) for key, (area, _, fetch) in SOURCES.items() if not areas or fold(area) in areas]
+
+    def run_source(item):
+        key, fetch = item
         try:
-            events.extend(fetch(frm, to, args.refresh))
+            return key, fetch(frm, to, args.refresh)
         except Exception as ex:
-            failed.append(key)
             print(f"kidsout: {key} failed: {ex}", file=sys.stderr)
+            return key, None
+
+    with ThreadPoolExecutor(6) as pool:
+        for key, got in pool.map(run_source, picked):
+            if got is None:
+                failed.append(key)
+            else:
+                events.extend(got)
 
     weather = {}
     if args.forecast or args.skip_rain:

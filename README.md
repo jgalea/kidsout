@@ -6,11 +6,11 @@
 [![Python](https://img.shields.io/badge/PYTHON-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org)
 [![Built by](https://img.shields.io/badge/BUILT%20BY-JGALEA-8A2BE2?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jgalea)
 
-**What's on for kids around Lisbon and Cascais, from the terminal or your AI agent.**
+**What's on for kids around Lisbon, from Óbidos to Sesimbra, from the terminal or your AI agent.**
 
 </div>
 
-Pulls the public city agendas, keeps what's meant for children and families, and filters by date, age, area and price. Shows, story hours, museum workshops, Christmas markets and exhibitions, each with its venue, times, ages, price and a link to book.
+Pulls the public council agendas for Lisbon, Cascais, Sintra, Mafra and Ericeira, Odivelas, Almada, Palmela, Sesimbra, Torres Vedras and Óbidos, keeps what's meant for children and families, and filters by date, age, area and price. Shows, story hours, museum workshops, Christmas markets and exhibitions, each with its venue, times, ages, price and a link to book.
 
 Python 3.9+ standard library only. No account or API key.
 
@@ -30,6 +30,7 @@ If `kidsout` isn't found afterwards, add `~/.local/bin` to your PATH: `echo 'exp
 kidsout                          the next 14 days
 kidsout --weekend --age 5,7      this weekend, for a 5 and a 7 year old
 kidsout --today --area cascais   today in Cascais
+kidsout --days 30 --area obidos  Óbidos this month
 kidsout --days 30 --free natal   free Christmas events in the next month
 kidsout --weekend --max-price 10 under €10 this weekend
 kidsout --weekend --skip-rain    this weekend, outdoor plans only on dry days
@@ -41,7 +42,7 @@ kidsout --from 2026-12-19 --to 2026-12-24 --no-ongoing
 | `--today`, `--weekend`, `--days N` | the window (default 14 days); `--from` and `--to` take dates |
 | `--age N` | your children's ages, repeated or comma-separated; keeps events that suit at least one |
 | `--strict-age` | drop events that don't state an age |
-| `--area lisboa\|cascais` | one area, repeatable |
+| `--area NAME` | one area, repeatable: `lisboa`, `cascais`, `sintra`, `mafra`, `odivelas`, `almada`, `palmela`, `sesimbra`, `"torres vedras"`, `obidos` |
 | `--free` | free events only |
 | `--max-price EUR` | cheapest listed ticket at or under this many euros |
 | `--strict-price` | drop events that don't state a price |
@@ -71,6 +72,17 @@ $ kidsout --today --age 7
 |---|---|---|
 | `agendalx` | Lisboa | [Agenda LX](https://www.agendalx.pt), the city's culture agenda |
 | `cascais360` | Cascais | [Cascais 360](https://360.cascais.pt/pt/agenda/infantil), the council agenda's kids section |
+| `sintra` | Sintra | [Agenda Cultural de Sintra](https://agendaculturaldesintra.pt/agenda/infantojuvenil): kids, festivals, libraries and theatre |
+| `mafra` | Mafra | [Mafra council agenda](https://www.cm-mafra.pt/pages/1), Ericeira included |
+| `odivelas` | Odivelas | [Odivelas council agenda](https://www.cm-odivelas.pt/descubra-odivelas/agenda-e-eventos/agenda-municipal) |
+| `almada` | Almada | [Almada council agenda](https://www.cm-almada.pt/eventos), families and children |
+| `palmela` | Palmela | [Palmela council agenda](https://www.cm-palmela.pt/viver/cultura/agenda-de-eventos) |
+| `sesimbra` | Sesimbra | [Sesimbra council agenda](https://www.sesimbra.pt/agenda-online) |
+| `torresvedras` | Torres Vedras | [Torres Vedras council agenda](https://www.cm-tvedras.pt/agenda/) |
+| `obidos` | Óbidos | [Óbidos council agenda](https://www.cm-obidos.pt/viver/programacao-eventos) |
+| `obidosvilanatal` | Óbidos | [Óbidos Vila Natal](https://obidosvilanatal.pt), the Christmas village in the castle |
+
+Council agendas that tag children's events are filtered on the tag; the rest on the title and on clear phrases in the description, such as an age range or "para toda a família".
 
 Listings are cached for 6 hours and event pages for 24 in `~/.cache/kidsout` (`KIDSOUT_CACHE` to move it), so repeat questions answer in under a second. Event text stays in Portuguese, as published.
 
@@ -100,4 +112,4 @@ python3 -m unittest discover -s tests
 
 The tests run against small sample pages shaped like each source's markup, with the network switched off.
 
-Unofficial, read-only, and not connected to Lisbon or Cascais councils.
+Unofficial and read-only, and not connected to any of the councils or venues.
