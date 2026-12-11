@@ -431,7 +431,9 @@ class Camps(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.dir = Path(tempfile.mkdtemp(prefix="kidsout-camps-"))
+        old_config = k.CONFIG
         k.CONFIG = self.dir / "camps.json"
+        self.addCleanup(setattr, k, "CONFIG", old_config)
         mon = TODAY + dt.timedelta(days=7 - TODAY.weekday())
         self.mon = mon
         iso = lambda n: (mon + dt.timedelta(days=n)).isoformat()
@@ -490,6 +492,10 @@ class Camps(unittest.TestCase):
         every = next(c for c in out["camps"] if c["name"] == "Everyone")
         self.assertFalse(every["ages_stated"])
         self.assertNotIn("same_place_as", every)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            k.camps_main(["--break", "winter"])
+        self.assertIn("same place: Rui can do Big ones", buf.getvalue())
         together = {c["name"] for c in self.run_camps("--break", "winter", "--together")["camps"]}
         self.assertEqual(together, set(), "no camp states ages that take both kids")
         self.assertEqual({c["name"] for c in self.run_camps("--break", "winter", "--age", "5")["camps"]},
@@ -504,10 +510,12 @@ class Camps(unittest.TestCase):
     def test_extract_reads_json_after_noise(self):
         from unittest import mock
         reply = 'banner line\n{"camps": [{"name": "X", "sessions": []}]}\n'
-        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=reply, stderr="")):
+        import subprocess
+        done = lambda out, code=0: subprocess.CompletedProcess(args=[], returncode=code, stdout=out, stderr="")
+        with mock.patch("subprocess.run", return_value=done(reply)):
             self.assertEqual(k.extract_camps("https://x.example", "text"), [{"name": "X", "sessions": []}])
-        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="no json here", stderr="")):
-            with self.assertRaises(RuntimeError):
+        for bad in (done("no json here"), done('{"camps": []}', 1), done('[{"name": "X"}]')):
+            with mock.patch("subprocess.run", return_value=bad), self.assertRaises(RuntimeError):
                 k.extract_camps("https://x.example", "text")
 
     def test_update_skips_extraction_when_page_unchanged(self):
@@ -529,9 +537,12 @@ class CampHolidays(unittest.TestCase):
     def test_public_holidays_are_not_camp_days(self):
         self.assertIn(dt.date(2027, 3, 26), k.pt_holidays(2027), "Good Friday 2027")
         self.assertIn(dt.date(2027, 5, 27), k.pt_holidays(2027), "Corpus Christi 2027")
-        camp = {"sessions": [{"start": "2026-12-21", "end": "2026-12-25", "weekdays": None}]}
-        days, _ = k.covered_days(camp, dt.date(2026, 12, 14), dt.date(2027, 1, 3))
-        self.assertEqual([d.day for d in days], [21, 22, 23, 24])
+        camp = {"sessions": [{"start": "2027-03-22", "end": "2027-04-02", "weekdays": None}]}
+        days, _ = k.covered_days(camp, dt.date(2027, 3, 1), dt.date(2027, 4, 30))
+        self.assertEqual(len(days), 9, "two Mon-Fri weeks minus Good Friday")
+        self.assertNotIn(dt.date(2027, 3, 26), days)
+        self.assertIn(dt.date(2027, 3, 25), days)
+        self.assertIn(dt.date(2027, 3, 29), days)
 
 
 if __name__ == "__main__":

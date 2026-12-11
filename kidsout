@@ -792,7 +792,7 @@ def load_config():
 def get_bytes(url, timeout=40):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "pt-PT,pt;q=0.9,en;q=0.8"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read(), r.headers.get_content_type(), r.headers.get_content_charset()
+        return r.read(10_000_000), r.headers.get_content_type(), r.headers.get_content_charset()
 
 
 def page_text(url):
@@ -807,9 +807,14 @@ def page_text(url):
                 out = subprocess.run(["pdftotext", "-layout", f.name, "-"], capture_output=True, timeout=60)
             except FileNotFoundError:
                 raise RuntimeError("PDF page and pdftotext isn't installed (brew install poppler)")
+        if out.returncode != 0:
+            raise RuntimeError(f"pdftotext failed: {out.stderr.decode('utf-8', 'replace').strip()[:100]}")
         text = out.stdout.decode("utf-8", "replace")
     else:
-        page = body.decode(charset or "utf-8", "replace")
+        try:
+            page = body.decode(charset or "utf-8", "replace")
+        except LookupError:
+            page = body.decode("utf-8", "replace")
         page = re.sub(r"(?is)<(script|style|noscript|svg)\b.*?</\1>", " ", page)
         page = re.sub(r"(?i)<br\s*/?>|</(p|div|li|tr|h[1-6])>", "\n", page)
         text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", page))
@@ -829,10 +834,10 @@ def extract_camps(url, text):
     raw = out.stdout
     start = raw.find("{")
     end = raw.rfind("}")
-    if start < 0 or end < start:
+    if out.returncode != 0 or start < 0 or end < start:
         raise RuntimeError(f"no JSON from claude ({(out.stderr or raw).strip()[:120]})")
     data = json.loads(raw[start:end + 1])
-    camps = data.get("camps")
+    camps = data.get("camps") if isinstance(data, dict) else None
     if not isinstance(camps, list):
         raise RuntimeError("claude's JSON has no camps list")
     return camps
@@ -842,10 +847,18 @@ def camp_file(url):
     return CACHE / "camps" / (hashlib.sha1(url.encode()).hexdigest()[:16] + ".json")
 
 
+def read_record(url):
+    try:
+        rec = json.loads(camp_file(url).read_text())
+    except (OSError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) and isinstance(rec.get("camps"), list) else None
+
+
 def update_source(src, refresh):
     url = src["url"]
     path = camp_file(url)
-    old = json.loads(path.read_text()) if path.exists() else None
+    old = read_record(url)
     if old and not refresh and time.time() - old.get("checked_ts", 0) < CAMP_TTL and not old.get("error"):
         return src["name"], "fresh"
     now = dt.datetime.now().astimezone()
@@ -865,7 +878,9 @@ def update_source(src, refresh):
         rec.update(error=clean(str(ex), 160), camps=(old or {}).get("camps", []), extracted=(old or {}).get("extracted"))
         status = f"failed: {rec['error']}"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(rec, ensure_ascii=False))
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rec, ensure_ascii=False))
+    os.replace(tmp, path)
     return src["name"], status
 
 
@@ -877,8 +892,10 @@ def kid_ages(cfg, on, override):
         if k.get("born"):
             b = dt.date.fromisoformat(k["born"])
             age = on.year - b.year - ((on.month, on.day) < (b.month, b.day))
-        else:
+        elif isinstance(k.get("age"), int):
             age = k["age"]
+        else:
+            die(f"kid {k.get('name')!r} in {CONFIG} needs \"born\" or \"age\"")
         kids.append({"name": k["name"], "age": age})
     return kids
 
@@ -890,10 +907,14 @@ def camp_window(args, cfg):
         if args.break_ not in breaks:
             die(f"no break called {args.break_!r} in {CONFIG}; known: {', '.join(breaks) or 'none'}")
         frm, to = breaks[args.break_]
+        if to < today:
+            die(f"the {args.break_} break ended on {to}")
         return max(frm, today), to, args.break_
     if args.from_ or args.to:
         frm = dt.date.fromisoformat(args.from_) if args.from_ else today
         to = dt.date.fromisoformat(args.to) if args.to else frm + dt.timedelta(days=13)
+        if to < frm:
+            die("--to is before --from")
         return frm, to, None
     upcoming = sorted((b for b in breaks.items() if b[1][1] >= today), key=lambda b: b[1][0])
     if not upcoming:
@@ -983,10 +1004,7 @@ def camps_main(argv):
             for name, status in pool.map(lambda s: update_source(s, args.refresh), cfg["sources"]):
                 print(safe(f"{name}: {status}"), file=sys.stderr)
 
-    records = {}
-    for src in cfg["sources"]:
-        path = camp_file(src["url"])
-        records[src["url"]] = json.loads(path.read_text()) if path.exists() else None
+    records = {src["url"]: read_record(src["url"]) for src in cfg["sources"]}
 
     if args.status:
         for src in cfg["sources"]:
@@ -1000,7 +1018,8 @@ def camps_main(argv):
     frm, to, brk = camp_window(args, cfg)
     kids = kid_ages(cfg, frm, parse_ages(args.age))
     query = [fold(q) for q in args.search]
-    areas = set(args.area or []) or {fold(s.get("area") or "") for s in cfg["sources"]} - {""}
+    areas = set(args.area or [])
+    home_areas = {fold(s.get("area") or "") for s in cfg["sources"]} - {""}
     today = dt.date.today()
     found, unclear = [], []
     for src in cfg["sources"]:
@@ -1009,7 +1028,7 @@ def camps_main(argv):
             continue
         for c in rec.get("camps", []):
             area = fold(c.get("area") or src.get("area") or "")
-            if area not in areas:
+            if (areas and area not in areas) or (not areas and area and home_areas and area not in home_areas):
                 continue
             hay = fold(" ".join(str(c.get(k) or "") for k in ("name", "operator", "location", "price_note", "dates_text")) + " " + src.get("note", ""))
             if query and not all(q in hay for q in query):
@@ -1036,12 +1055,15 @@ def camps_main(argv):
         groups.setdefault((c["source_url"], fold(c.get("location") or "")), []).append(c)
     for group in groups.values():
         for c in group:
-            others = [o for o in group if o is not c and set(o["kids_fit"]) - set(c["kids_fit"])]
+            if not c["kids_fit"]:
+                continue
+            others = [o for o in group if o is not c and set(o["kids_fit"]) - set(c["kids_fit"])
+                      and set(o["days"]) & set(c["days"])]
             if others and set(c["kids_fit"]).union(*(o["kids_fit"] for o in others)) >= names:
                 c["same_place_as"] = [{"camp": o.get("name"), "kids": sorted(set(o["kids_fit"]) - set(c["kids_fit"]))}
                                       for o in others]
     found.sort(key=lambda c: (-(len(names) if c.get("same_place_as") else len(c["kids_fit"])), -len(c["days"]),
-                              c.get("price_week") or 9999, c.get("source") or "", c.get("name") or ""))
+                              9999 if c.get("price_week") is None else c["price_week"], c.get("source") or "", c.get("name") or ""))
 
     if args.json:
         print(json.dumps({"from": frm.isoformat(), "to": to.isoformat(), "break": brk, "kids": kids,
@@ -1058,7 +1080,7 @@ def camps_main(argv):
                  f"€{c['price_day']:g}/day" if c.get("price_day") is not None else "price not stated")
         ages = f"ages {c.get('age_min') or 0}–{c.get('age_max') or '?'}" if c["ages_stated"] else "ages not stated"
         whofit = ("all your kids" if len(c["kids_fit"]) == len(kids) and len(kids) > 1 else ", ".join(c["kids_fit"])) if c["kids_fit"] else None
-        if c.get("same_place_as"):
+        if whofit and c.get("same_place_as"):
             alt = {}
             for o in c["same_place_as"]:
                 for k in o["kids"]:
