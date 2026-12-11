@@ -424,5 +424,115 @@ class Filters(unittest.TestCase):
         self.assertTrue(run("--today"))
 
 
+class Camps(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        patcher = mock.patch.object(k, "pt_holidays", return_value=set())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.dir = Path(tempfile.mkdtemp(prefix="kidsout-camps-"))
+        k.CONFIG = self.dir / "camps.json"
+        mon = TODAY + dt.timedelta(days=7 - TODAY.weekday())
+        self.mon = mon
+        iso = lambda n: (mon + dt.timedelta(days=n)).isoformat()
+        self.cfg = {"kids": [{"name": "Ana", "age": 5}, {"name": "Rui", "age": 8}],
+                    "breaks": {"winter": [iso(0), iso(13)]},
+                    "sources": [{"name": "Farm", "url": "https://farm.example/camps", "area": "Cascais", "note": "near home"},
+                                {"name": "Club", "url": "https://club.example/", "area": "Sintra"}]}
+        k.CONFIG.write_text(json.dumps(self.cfg))
+        camp = lambda name, lo, hi, sessions, **kw: dict(dict(name=name, age_min=lo, age_max=hi, sessions=sessions,
+                                                             location="Quinta", area="Cascais", price_week=100), **kw)
+        week = lambda a, b, wd=None: {"break": "winter", "start": iso(a), "end": iso(b), "weekdays": wd}
+        self.records = {
+            "https://farm.example/camps": [
+                camp("Little ones", 3, 6, [week(0, 4)]),
+                camp("Big ones", 7, 12, [week(0, 4), week(7, 9, [0, 1, 2])]),
+                camp("Teens", 12, 16, [week(0, 4)]),
+            ],
+            "https://club.example/": [
+                camp("Everyone", None, None, [week(7, 11, [0, 2, 4])], location="Club", area="Sintra", price_week=80),
+                camp("Tbc", 4, 10, [{"break": "winter", "start": None, "end": None, "weekdays": None}], location="Club"),
+                camp("Out of window", 4, 10, [week(30, 34)]),
+            ],
+        }
+        for url, camps in self.records.items():
+            path = k.camp_file(url)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"source": url, "url": url, "checked": TODAY.isoformat(),
+                                        "checked_ts": 0, "camps": camps}))
+
+    def run_camps(self, *argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            k.camps_main(["--json", *argv])
+        return json.loads(buf.getvalue())
+
+    def test_break_window_and_days(self):
+        out = self.run_camps("--break", "winter")
+        names = [c["name"] for c in out["camps"]]
+        self.assertGreater(len(names), 0)
+        self.assertNotIn("Teens", names, "no kid is 12-16")
+        self.assertNotIn("Out of window", names)
+        big = next(c for c in out["camps"] if c["name"] == "Big ones")
+        self.assertEqual(len(big["days"]), 8, "5 days plus Mon-Wed of week two")
+        every = next(c for c in out["camps"] if c["name"] == "Everyone")
+        self.assertEqual([dt.date.fromisoformat(d).weekday() for d in every["days"]], [0, 2, 4])
+        self.assertEqual([c["name"] for c in out["dates_unclear"]], ["Tbc"])
+
+    def test_default_break_is_next(self):
+        self.assertEqual(self.run_camps()["break"], "winter")
+
+    def test_ages_and_pairing(self):
+        out = self.run_camps("--break", "winter")
+        little = next(c for c in out["camps"] if c["name"] == "Little ones")
+        self.assertEqual(little["kids_fit"], ["Ana"])
+        self.assertEqual(little["same_place_as"], [{"camp": "Big ones", "kids": ["Rui"]}])
+        every = next(c for c in out["camps"] if c["name"] == "Everyone")
+        self.assertFalse(every["ages_stated"])
+        self.assertNotIn("same_place_as", every)
+        together = {c["name"] for c in self.run_camps("--break", "winter", "--together")["camps"]}
+        self.assertEqual(together, set(), "no camp states ages that take both kids")
+        self.assertEqual({c["name"] for c in self.run_camps("--break", "winter", "--age", "5")["camps"]},
+                         {"Little ones", "Everyone"})
+
+    def test_filters(self):
+        self.assertEqual({c["name"] for c in self.run_camps("--break", "winter", "--area", "sintra")["camps"]}, {"Everyone"})
+        self.assertEqual({c["name"] for c in self.run_camps("--break", "winter", "--max-price", "90")["camps"]}, {"Everyone"})
+        self.assertEqual({c["name"] for c in self.run_camps("--break", "winter", "near", "home")["camps"]},
+                         {"Little ones", "Big ones"})
+
+    def test_extract_reads_json_after_noise(self):
+        from unittest import mock
+        reply = 'banner line\n{"camps": [{"name": "X", "sessions": []}]}\n'
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout=reply, stderr="")):
+            self.assertEqual(k.extract_camps("https://x.example", "text"), [{"name": "X", "sessions": []}])
+        with mock.patch("subprocess.run", return_value=mock.Mock(stdout="no json here", stderr="")):
+            with self.assertRaises(RuntimeError):
+                k.extract_camps("https://x.example", "text")
+
+    def test_update_skips_extraction_when_page_unchanged(self):
+        from unittest import mock
+        src = {"name": "Page", "url": "https://page.example/"}
+        text = "Campo de férias de Natal " * 20
+        with mock.patch.object(k, "page_text", return_value=text), \
+                mock.patch.object(k, "extract_camps", return_value=[{"name": "A"}]) as ex:
+            self.assertEqual(k.update_source(src, True)[1], "1 camps")
+            self.assertEqual(k.update_source(src, False)[1], "fresh")
+            rec = json.loads(k.camp_file(src["url"]).read_text())
+            rec["checked_ts"] = 0
+            k.camp_file(src["url"]).write_text(json.dumps(rec))
+            self.assertEqual(k.update_source(src, False)[1], "unchanged")
+            self.assertEqual(ex.call_count, 1)
+
+
+class CampHolidays(unittest.TestCase):
+    def test_public_holidays_are_not_camp_days(self):
+        self.assertIn(dt.date(2027, 3, 26), k.pt_holidays(2027), "Good Friday 2027")
+        self.assertIn(dt.date(2027, 5, 27), k.pt_holidays(2027), "Corpus Christi 2027")
+        camp = {"sessions": [{"start": "2026-12-21", "end": "2026-12-25", "weekdays": None}]}
+        days, _ = k.covered_days(camp, dt.date(2026, 12, 14), dt.date(2027, 1, 3))
+        self.assertEqual([d.day for d in days], [21, 22, 23, 24])
+
+
 if __name__ == "__main__":
     unittest.main()

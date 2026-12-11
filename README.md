@@ -66,6 +66,36 @@ $ kidsout --today --age 7
                  https://www.agendalx.pt/events/event/a-fabrica-da-eletricidade-para-os-mais-pequenos/
 ```
 
+## Holiday camps
+
+`kidsout camps` answers "who can take the kids during the school break". You list the camp pages you care about, `--update` reads each one and has Claude pull out the sessions, ages, prices, hours and how to book, and the search runs offline against what it found.
+
+```
+kidsout camps                     the next school break, for the kids in your config
+kidsout camps --break easter      a named break
+kidsout camps --together          only camps that take all the kids
+kidsout camps --area cascais --max-price 150
+kidsout camps --from 2027-07-05 --to 2027-07-16 --age 6
+kidsout camps --update            read the camp pages again (each is re-read monthly)
+kidsout camps --status            when each page was read, and any errors
+```
+
+Camps that take all the kids come first, then camps where siblings in different age groups can go to the same place. Each camp shows the days it runs within the break, its price, hours, lunch, a link to book and when its page was last read.
+
+The config lives at `~/.config/kidsout/camps.json` (or `KIDSOUT_CONFIG`):
+
+```json
+{
+  "kids": [{"name": "Ana", "born": "2020-05-14"}, {"name": "Rui", "age": 8}],
+  "breaks": {"christmas": ["2026-12-14", "2027-01-03"], "easter": ["2027-03-29", "2027-04-09"]},
+  "sources": [
+    {"name": "Example Surf School", "url": "https://example.com/campos-de-ferias", "area": "Cascais", "note": "English-speaking"}
+  ]
+}
+```
+
+`--update` needs the [Claude Code](https://claude.com/product/claude-code) CLI (`claude`) on your PATH, and `pdftotext` (from poppler) for camp programmes published as PDFs.
+
 ## Sources
 
 | Key | Area | Source |
